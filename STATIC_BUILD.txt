@@ -1,0 +1,6 @@
+AI 论文追踪雷达 · 静态只读展示版
+构建时间（UTC）：2026-12-15T08:54:52+00:00
+数据：37065 条 clean 论文（clean.jsonl），E1–E6 实验输出来自 data/results
+本版本不提供订阅/已读/收藏写入、用户态加密存储与 RBAC 演示；
+论文检索限于标题/作者/分类/编号（完整版支持摘要检索）。
+重建：.\.venv\Scripts\python.exe -X utf8 scripts/build_static.py --force
