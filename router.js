@@ -690,7 +690,10 @@
     main.innerHTML = `<p class="spin" role="status">加载中…</p>`;
     window.scrollTo(0, 0);
     Promise.resolve()
-      .then(() => renderer(main, token))
+      .then(async () => {
+        if (["overview","analytics"].includes(route.name)) await PS.charts.load?.();
+        if (!stale(token)) return renderer(main, token);
+      })
       .catch((err) => {
         if (stale(token)) return;
         main.innerHTML = errorView(err);

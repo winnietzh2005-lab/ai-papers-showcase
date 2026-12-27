@@ -99,6 +99,14 @@
     }).join("");
   }
 
+  function saveBib(text,name) {
+    const a=document.createElement("a");
+    a.href=URL.createObjectURL(new Blob([text],{type:"application/x-bibtex;charset=utf-8"}));
+    a.download="PaperScope-"+name.replace(/[^a-z0-9_.-]/gi,"_")+".bib";
+    a.click();
+    setTimeout(()=>URL.revokeObjectURL(a.href),30000);
+  }
+
   async function downloadBib(ids, button) {
     if (!ids.length || button.disabled) return;
     button.disabled=true;
@@ -111,11 +119,7 @@
         if(typeof bib!=="string" || !bib.trim().startsWith("@")) throw new Error("引用内容无效");
         rows.push(bib.trim());
       }
-      const a=document.createElement("a");
-      a.href=URL.createObjectURL(new Blob([rows.join("\n\n")+"\n"],{type:"application/x-bibtex;charset=utf-8"}));
-      a.download="PaperScope-"+(ids.length===1 ? ids[0].replace(/[^a-z0-9_.-]/gi,"_") : rows.length+"-papers")+".bib";
-      a.click();
-      setTimeout(()=>URL.revokeObjectURL(a.href),30000);
+      saveBib(rows.join("\n\n")+"\n",ids.length===1 ? ids[0] : rows.length+"-papers");
     } catch (err) { toast("未生成文件："+err.message,"err"); }
     finally { button.disabled=false; button.textContent=label; }
   }
@@ -300,7 +304,7 @@
   PS.toast = toast;
   PS.ui = {
     icon, chip, modeChip, snapshotChip, provenanceBadge, pageHeader,
-    kindButtons, bindKindButtons, openDetail, closeDialog, downloadBib,
+    kindButtons, bindKindButtons, openDetail, closeDialog, downloadBib, saveBib,
     openDrawer, closeDrawer,
     isDrawerOpen: () => drawer.open,
   };

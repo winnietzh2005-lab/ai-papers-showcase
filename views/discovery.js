@@ -71,7 +71,7 @@
 
     /* URL → 视图状态：先清掉全部旧条件（联动进入不会带入无关旧搜索条件），再套用已校验参数 */
     b.q = rp.q || "";
-    b.includeAbstract = !!(PS.STATIC && b.q && rp.include_abstract === "1");
+    b.includeAbstract = !!(b.q && rp.include_abstract === "1");
     for (const key of Object.keys(advanced)) b[key] = rp[key] || "";
     b.category = rp.category || "";
     b.date_from = rp.date_from || "";
@@ -171,7 +171,7 @@
     const searchNames = (caps.search_fields || ["title", "abstract"]).map((f) => fieldNames[f] || f).join("、");
     const isStatic = PS.STATIC || (meta && meta.mode === "static_readonly");
     const scopeText = caps.abstract_search
-      ? `检索范围：${searchNames}（含摘要子串）`
+      ? "默认检索标题、作者、分类与编号，可勾选摘要"
       : `默认检索：${searchNames}（不含摘要）`;
     const role = (PS.identity && PS.identity.role) || "readonly";
     const roleName = PS.roleLabel(role);
@@ -235,7 +235,7 @@
       <div class="note warn" id="br-notice" role="alert" hidden></div>
       <form class="filters card" id="br-form" role="search" aria-label="论文筛选" novalidate>
         <label class="control control-grow">关键词
-          <input id="br-q" type="search" value="${esc(b.q)}" placeholder="${caps.abstract_search ? "如 diffusion、agentic、LLM …（匹配标题与摘要）" : "如 diffusion、agentic（匹配标题 / 作者 / 分类 / 编号）"}" autocomplete="off">
+          <input id="br-q" type="search" value="${esc(b.q)}" placeholder="如 diffusion、agentic（匹配标题 / 作者 / 分类 / 编号）" autocomplete="off">
         </label>
         <label class="control">分类
           <select id="br-cat">
@@ -265,7 +265,7 @@
             <input type="search" id="br-${key}" value="${esc(b[key])}" autocomplete="off"></label>`).join("")}</div>
           <p class="hint">条件同时生效。相关度优先使用标题条件，其次使用关键词或精确筛选。标题完全匹配、前缀匹配、包含、其他依次排列，同级按发布时间倒序。</p>
         </details>
-        ${meta?.browser_features?.abstract_scan ? `<label class="check br-abstract"><input type="checkbox" id="br-abstract" ${b.includeAbstract?"checked":""}>关键词也搜摘要（首次加载全部摘要）</label>` : ""}
+        ${!isStatic || meta?.browser_features?.abstract_scan ? `<label class="check br-abstract"><input type="checkbox" id="br-abstract" ${b.includeAbstract?"checked":""}>关键词也搜摘要${isStatic?"（首次加载全部摘要）":""}</label>` : ""}
         <div class="filter-actions">
           <button type="submit" class="btn primary" id="br-search">搜索</button>
           <button type="button" class="btn" id="br-reset">重置</button>
@@ -363,7 +363,7 @@
           const kw = b.q && b.q.length >= 2 && b.q.length <= 80
             ? '<button type="button" class="btn small" id="br-watch-word">订阅此关键词</button>' : "";
           const cat = b.category ? '<button type="button" class="btn small" id="br-watch-cat">订阅此领域</button>' : "";
-          if (kw || cat) filtersEl.innerHTML += `<span class="lib-ops">${kw}${cat}<a href="#/library">管理订阅</a>仅保存所选单项条件${PS.STATIC && kw?"，关键词订阅只匹配标题":""}</span>`;
+          if (kw || cat) filtersEl.innerHTML += `<span class="lib-ops">${kw}${cat}<a href="#/library">管理订阅</a>仅保存所选单项条件${PS.STATIC && kw?"，关键词订阅匹配标题或摘要":""}</span>`;
         }
       }
     }
@@ -702,7 +702,7 @@
       }
       const params = new URLSearchParams();
       if (b.q) params.set("q", b.q);
-      if (b.includeAbstract) params.set("include_abstract","1");
+      if (b.q) params.set("include_abstract",b.includeAbstract?"1":"0");
       for (const key of Object.keys(advanced)) if (b[key]) params.set(key, b[key]);
       if (b.category) params.set("category", b.category);
       if (b.date_from) params.set("date_from", b.date_from);
@@ -762,7 +762,8 @@
         renderEmptyBlock();
       } else {
         resultsEl.innerHTML = `<div class="bib-tools"><label class="check"><input type="checkbox" id="bib-all">全选本页</label>
-          <button type="button" class="btn small" id="bib-selected" disabled>下载选中引用（0）</button></div>` + data.items.map((r) => `
+          <button type="button" class="btn small" id="bib-selected" disabled>下载选中引用（0）</button>
+          <button type="button" class="btn small" id="bib-results">下载全部命中 · ${fmtNum(total)} 篇 .bib</button></div>` + data.items.map((r) => `
           <article class="card paper-card">
             <h2 class="paper-title"><a href="https://arxiv.org/abs/${encodeURIComponent(r.paper_id)}" target="_blank" rel="noopener noreferrer">${esc(r.title)}</a></h2>
             <div class="authors">${esc(firstAuthors(r.authors))}</div>
@@ -782,6 +783,23 @@
       const all=resultsEl.querySelector?.("#bib-all");
       if (all) {
         const boxes=[...resultsEl.querySelectorAll("[data-cite]")], download=resultsEl.querySelector("#bib-selected");
+        const exportButton=resultsEl.querySelector("#bib-results");
+        exportButton.onclick=async()=>{
+          const label=exportButton.textContent;
+          exportButton.disabled=true;
+          exportButton.textContent="正在生成全部引用…";
+          try {
+            const query=new URLSearchParams(params);
+            query.set("export","bibtex");
+            const bib=await PS.api("/api/papers?"+query,{signal:controller?.signal});
+            if(!isCurrent()) return;
+            const keys=Array.from(bib.matchAll(/^@misc\{([^,\n]+),/gm),m=>m[1]);
+            if (keys.length!==total || new Set(keys).size!==total) throw new Error("条数或唯一编号与检索结果不一致，请刷新。");
+            PS.ui.saveBib(bib,total+"-papers");
+          } catch (error) {
+            if(isCurrent()) PS.toast("引用导出失败："+error.message,"err");
+          } finally { exportButton.disabled=false; exportButton.textContent=label; }
+        };
         const ids=()=>boxes.filter(box=>box.checked).map(box=>box.dataset.cite);
         function sync() {
           const n=ids().length;
@@ -879,7 +897,7 @@
       const before = membershipKey(b);
       const f = result.fields;
       b.q = f.q;
-      b.includeAbstract=!!(isStatic && b.q && document.getElementById("br-abstract")?.checked);
+      b.includeAbstract=!!(b.q && document.getElementById("br-abstract")?.checked);
       for (const key of Object.keys(advanced)) {
         b[key] = f[key] || "";
         const input = document.getElementById("br-"+key);

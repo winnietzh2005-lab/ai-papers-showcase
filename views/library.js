@@ -139,7 +139,7 @@
       page = result.page;
       const pages = Math.ceil(result.total/data.page_size);
       const hint = {
-        matches:local ? "标题包含关键词，或任一分类命中。多条规则按论文去重。" : "标题或摘要包含关键词，或任一分类命中。多条订阅命中同一篇时合并展示。",
+        matches:"标题或摘要包含关键词，或任一分类命中。多条订阅命中同一篇时合并展示。",
         alerts:"订阅或上次确认后采集的匹配记录，可能含旧文更新。确认提醒不会标记论文已读。",
         recent:data.recent_from ? `全库发表日期 ${data.recent_from} 至 ${data.recent_to}（UTC），以快照最晚发表日为准。` : "当前快照没有有效发表日期。",
         subscriptions:"按加入顺序倒排。取消单篇订阅会保留收藏与阅读状态。",
@@ -158,7 +158,7 @@
             </select>
             <button class="btn primary">添加订阅</button>
           </form>` : ""}
-          <p class="card-sub">关键词按${local?"标题":"标题或摘要"}连续文本匹配，忽略大小写。领域按 arXiv 分类匹配。</p>
+          <p class="card-sub">关键词按标题或摘要连续文本匹配，忽略大小写。领域按 arXiv 分类匹配。</p>
           ${data.rules.length?`<button class="lib-select lib-all" data-rule="" aria-pressed="${!selected && ["matches","alerts"].includes(view)}">全部订阅</button>`:""}
           ${data.rules.map(r=>renderRule(r,r.id===selected,canWrite)).join("")}
         </details>
@@ -192,7 +192,15 @@
       if (selected) params.set("rule_id",selected);
       root.setAttribute("aria-busy","true");
       try {
-        const next = local ? await local.feed(params) : await PS.api(watchApi+"?"+params);
+        const progress=(done,total)=>{
+          if (!stale() && request===seq) {
+            const el=root.querySelector(".lib-progress") || document.createElement("p");
+            el.className="lib-progress note info";
+            el.textContent=`正在核对自定义关键词 · 已加载 ${done} / ${total} 个摘要分块`;
+            if(!el.parentNode) root.prepend(el);
+          }
+        };
+        const next = local ? await local.feed(params,progress) : await PS.api(watchApi+"?"+params);
         if (stale() || request!==seq) return;
         if (PS.state.userState.error) throw new Error("用户记录读取失败，请检查服务和密钥后重试。");
         data = next;
@@ -310,7 +318,7 @@
         actions:'<a class="btn" href="#/discovery">探索论文</a>',
       })+`<section class="card lib-local">
         <div><h2>${active?"本机文献库已开启":"把感兴趣的研究保存在这台设备上"}</h2>
-        <p class="card-sub">可收藏、标记已读、订阅单篇或跟踪标题关键词与领域。记录仅存在当前浏览器，未加密，不跨设备同步。请勿填写敏感信息。</p></div>
+        <p class="card-sub">可收藏、标记已读、订阅单篇或跟踪标题或摘要关键词与领域。记录仅存在当前浏览器，未加密，不跨设备同步。请勿填写敏感信息。非常用关键词首次匹配需加载全部摘要。</p></div>
         ${active || local.error()?'<button class="btn small" id="lib-clear">清除本机文献库</button>':'<button class="btn primary" id="lib-enable">开启本机文献库</button>'}
         <details class="fold" id="lib-static-details"><summary>存储与提醒说明</summary>
           <p>浏览器使用 localStorage 保存论文编号、添加时间、订阅条件和采集水位。同源页面可以读取，清理站点数据会删除记录。此站不向服务器提交个人记录。请勿在公用电脑上保留个人资料。</p>

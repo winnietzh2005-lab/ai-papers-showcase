@@ -158,7 +158,7 @@
 
   function bindSummary(root, paper) {
     const id = paper.paper_id;
-    root.innerHTML = `<details><summary>AI 摘要 · 查看原句</summary>
+    root.innerHTML = `<details><summary>抽取式摘要 · 查看原句</summary>
       <div aria-live="polite"></div></details>`;
     const details = root.querySelector("details"), body = details.querySelector("div");
     let loaded = false;
@@ -206,7 +206,7 @@
     const error = result.error || (!rows.length ? "没有正相似度的结果，请调整检索词或主题簇。"
       : !current.length ? "页码超出结果范围，请返回首页。" : "");
     const heading = PS.ui.pageHeader({eyebrow:"AI Assistant", title:"AI 研读",
-      subtitle:`从 ${fmtNum(papers.length)} 篇论文中查找相似研究，打开 AI 摘要核对原句。`});
+      subtitle:`在 ${fmtNum(papers.length)} 篇论文中用 TF-IDF 与 ${index.d} 维 LSA 检索相似研究。摘要、研究问题与方法均从作者原文抽取。`});
     main.innerHTML = heading + `<div class="ai-work">
       <section class="card ai-form">
         <form><input aria-label="研究问题或术语" name="q" type="search" maxlength="200"
@@ -216,7 +216,7 @@
         <div class="ai-examples"><span>试试</span>${examples.map(q =>
           `<a href="${esc(hash({q}))}">${esc(q)}</a>`).join("")}
           <details><summary>检索与聚类方法</summary>
-            <p>标题计两次，摘要计一次。用 TF-IDF 和 ${index.d} 维 LSA 学习词语共现关系。浏览器按余弦相似度排序，检索最多显示 50 篇正分论文。分数不代表正确概率。贡献最大的查询词对该篇论文的相似度影响最大，原文可能没有这个词。</p>
+            <p>E6 主题按 arXiv 分类和预设短语标注。K-means 另按文本相似性聚类。标题计两次，摘要计一次。用 TF-IDF 和 ${index.d} 维 LSA 学习词语共现关系。浏览器按余弦相似度排序，检索最多显示 50 篇正分论文。分数不代表正确概率。贡献最大的查询词对该篇论文的相似度影响最大，原文可能没有这个词。</p>
             <p>K-means 在全库向量上分簇，柱长相对最大簇。标签取簇内平均权重超过全库均值最多的词。未分簇 ${fmtNum(papers.length-clusters.reduce((s,c)=>s+c.count,0))} 篇。簇编号仅在当前索引有效。</p>
             <p>主要支持英文。中文按以下词表替换，未识别内容、停用词和词表外词不参与排序。${Object.keys(glossary).join("、")}。</p>
           </details></div>
@@ -236,7 +236,7 @@
             <div class="ai-hit"><a href="${esc(PS.router.buildHash("discovery",{detail:paper.id}))}">${esc(paper.title)}</a>
             <strong>${score.toFixed(3)}</strong></div>
             <p>${esc(paper.id)}${lead ? `　贡献最大 · <b>${esc(lead)}</b>` : ""}　簇代表词 · ${esc(clusters[paper.cluster].terms.join(" / "))}</p>
-            <div class="actions"><button class="btn small" data-reading="${i}">AI 摘要与原文</button>
+            <div class="actions"><button class="btn small" data-reading="${i}">抽取式摘要与原文</button>
               <a href="${esc(hash({paper_id:paper.id}))}">找相似论文 →</a></div>
             </article>`).join("")}
           ${rows.length > size && !error ? `<nav class="actions" aria-label="结果分页">

@@ -29,6 +29,24 @@
   const charts = new Map(); // id -> { instance, observer, el }
 
   /** 取得（或创建）指定容器的 ECharts 实例；容器消失/实例释放后自动重建。 */
+  // 模板内的本地脚本仅在进入图表页时装载，快速切换页面共用加载任务。
+  let pending;
+  function load() {
+    if (window.echarts) return Promise.resolve();
+    if (!pending) pending = new Promise((resolve,reject)=>{
+      const script = document.createElement("script");
+      script.src = document.getElementById("chart-module").content.querySelector("script").src;
+      script.onload = resolve;
+      script.onerror = () => {
+        pending = null;
+        script.remove();
+        reject(new Error("图表组件加载失败，请刷新重试。"));
+      };
+      document.head.appendChild(script);
+    });
+    return pending;
+  }
+
   function chart(id) {
     const el = document.getElementById(id);
     if (!el || typeof window.echarts === "undefined") return null;
@@ -105,5 +123,5 @@
   PS.TOPIC_META = TOPIC_META;
   PS.topicLabel = topicLabel;
   PS.topicColor = topicColor;
-  PS.charts = { chart, disposeCharts, baseOption, categoryAxis, valueAxis, reducedMotion };
+  PS.charts = { load, chart, disposeCharts, baseOption, categoryAxis, valueAxis, reducedMotion };
 })();

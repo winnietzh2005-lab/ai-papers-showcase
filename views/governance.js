@@ -288,6 +288,62 @@
     categories:"分类", source:"来源", collected_at:"采集时间", validation_status:"校验状态",
     version:"版本号", updated_at:"更新时间", arxiv_primary_category:"主分类",
   };
+  // 日期统一取 UTC 日历日。缺少采集时间时不能用构建时间替代。
+  function dimensions(doc, inc, ds, today) {
+    const q=doc.quality, f=q.final, n=f.record_count;
+    const fields=q.field_completeness;
+    const filled=fields.reduce((v,x)=>v+x.final.present,0), slots=n*fields.length;
+    const valid=(f.validation_status_counts.valid||0)+(f.validation_status_counts.repaired||0);
+    const checks=doc.lineage.identities, ok=checks.filter(x=>x.ok===true).length;
+    const missing=checks.filter(x=>x.ok==null).length, failed=checks.length-ok-missing;
+    const collected=ds?.latest_collected_at;
+    const day=collected && Number.isFinite(Date.parse(collected)) ? new Date(collected).toISOString().slice(0,10) : "";
+    const age=day ? (Date.parse(today)-Date.parse(day))/86400000 : null;
+    const files=doc.provenance.sources, hashed=files.filter(x=>x.sha256).length;
+    const e6=doc.provenance.e6.state;
+    const rate=(a,b)=>b>0 && a!=null ? fmtPct(a/b,2) : "未知";
+    const score=(a,b)=>!b || a==null?"未知":a===b?"通过":"需复核";
+    return [
+      ["完整性",rate(filled,slots),slots && filled<slots?"有缺失":score(filled,slots),
+       "非空字段数 ÷ 全部字段数",`共 ${num(slots)} 个字段值，缺失 ${num(slots-filled)} 个，含可选字段。`,".gov-fields","字段明细"],
+      ["唯一性",rate(f.unique_ids,n),score(f.unique_ids,n),"不同论文编号数 ÷ 论文数",
+       `当前 ${num(f.unique_ids)} 个编号，重复 ${num(n-f.unique_ids)} 条。`,'[data-step="final"]',"去重核对"],
+      ["有效性",rate(valid,n),score(valid,n),"直接或修复后通过数 ÷ 论文数",
+       `校验通过 ${num(valid)} 篇，含修复后通过 ${num(f.validation_status_counts.repaired||0)} 篇。`,".gov-mix","校验分布"],
+      ["一致性",`${ok} / ${checks.length}`,failed?"冲突":missing?"待核验":score(ok,checks.length),
+       "通过的恒等式数 ÷ 全部检查数",`失败 ${failed} 项，未知 ${missing} 项。`,".gov-lineage","逐项检查"],
+      ["时效性",age==null || age<0?"未知":`${age} 天`,age==null?"未知":age<0?"日期异常":age>=7?"已满一周":"一周内",
+       "访问日 − 最近采集日（UTC）",day?`最近采集于 ${day}，按自然日计算。`:"缺少采集时间。","#gov-files","采集水位"],
+      ["可追溯性",`${hashed} / ${files.length}`,inc.hardFail || e6==="mismatch"?"冲突":
+        inc.verified && e6==="verified" && hashed===files.length && hashed?"已核验":"待核验",
+       "有摘要的来源文件数 ÷ 已列来源数",`E6 ${e6==="verified"?"已核验":e6==="mismatch"?"不匹配":"待核验"}。增量${inc.fileLabel}。`,"#gov-files","来源与摘要"],
+    ];
+  }
+
+  function qualityCards(rows,today) {
+    return `<section class="card quality-panel"><div class="card-title-row"><div><h2>六维数据质量</h2>
+      <p class="card-sub">截至 ${esc(today)} UTC · 按当前语料和已有记录分项核对</p></div>
+      <button class="btn small" id="gov-csv">导出六维 CSV</button></div>
+      <div class="quality-grid">${rows.map(([name,value,state,formula,note,target,link],i)=>{
+        const tone=["通过","已核验","一周内"].includes(state)?"ok":state==="冲突"?"bad":"warn";
+        return `<article><div><b>${name}</b><span class="q-${tone}">${esc(state)}</span></div>
+          <strong>${esc(value)}</strong><p>${esc(formula)}</p><small>${esc(note)}</small>
+          <button type="button" data-quality="${i}">${link} →</button></article>`;
+      }).join("")}</div></section>`;
+  }
+
+  function downloadQuality(rows,today,sha) {
+    const data=[["维度","数值","状态","计算口径","明细","访问日 UTC","数据集 SHA-256"],
+      ...rows.map(row=>[...row.slice(0,5),today,sha])];
+    const quote=v=>'"'+String(v).replace(/"/g,'""')+'"';
+    const csv="\ufeff"+data.map(r=>r.map(quote).join(",")).join("\r\n")+"\r\n";
+    const a=document.createElement("a");
+    a.download=`PaperScope-quality-${today}.csv`;
+    a.href=URL.createObjectURL(new Blob([csv],{type:"text/csv;charset=utf-8"}));
+    a.click();
+    setTimeout(()=>URL.revokeObjectURL(a.href),30000);
+  }
+
   function metric(label, value, note, source) {
     return `<div class="gov-tile"><div class="gov-tile-k">${label}</div>
       <strong class="gov-tile-v">${num(value)}</strong><div class="gov-tile-l">${note}</div>
@@ -417,12 +473,14 @@
     const stages = Object.fromEntries(doc.lineage.stages.map(s => [s.stage, s]));
     const q = doc.quality, inc = PS.incrementalState(doc.incremental);
     const e = q.e2, input = stages.E1?.counts;
+    const today=new Date().toISOString().slice(0,10);
+    const quality=dimensions(doc,inc,PS.meta?.dataset,today);
     const dates = doc.provenance.window.map(PS.shortDate).join(" 至 ");
     main.innerHTML = PS.ui.pageHeader({
       title:"数据治理", subtitle:`论文发布日期 ${esc(dates)} · 数据处理截至 ${esc(PS.shortDate(doc.as_of))}`,
       actions:`<a class="btn" href="#/pipeline">运行台账</a>
-        <button class="btn primary" id="gov-download">${PS.icon("download",16)} 导出治理报告</button>`,
-    }) + `<div class="grid gov-report"><section class="card" aria-label="各阶段规模"><div class="gov-grid">
+        <button class="btn primary" id="gov-download">${PS.icon("download",16)} 导出治理报告 · JSON</button><button class="btn" id="gov-print">打印 / PDF</button>`,
+    }) + `<div class="grid gov-report">${qualityCards(quality,today)}<section class="card" aria-label="各阶段规模"><div class="gov-grid">
       ${metric("E1 原始采集",input?.records_written_total,"去重前的记录数",stages.E1?.source)}
       ${metric("E2 剔除重复",e?.duplicate_records,`占有效记录 ${fmtPct(e?.duplicate_rate,2)}`,stages.E2?.source)}
       ${metric("E2 去重后",e?.output_records,"本阶段写入量",stages.E2?.source)}
@@ -435,6 +493,17 @@
         ${!doc.warnings.length ? esc(inc.linkLabel) : ""}</div></section>
       <div class="grid cols-2 gov-panels">${lineage(doc,stages,inc)}${composition(q)}</div>
       ${fields(q)}</div>${provenance(doc)}`;
+    main.querySelector("#gov-csv").onclick=()=>downloadQuality(quality,today,stages.final.sha256);
+    main.querySelector("#gov-print").onclick=()=>window.print();
+    main.querySelectorAll("[data-quality]").forEach(btn=>btn.onclick=()=>{
+      const selector=quality[Number(btn.dataset.quality)][5];
+      const target=main.querySelector(selector);
+      if(target.tagName==="DETAILS") target.open=true;
+      if(selector===".gov-lineage") target.querySelectorAll("details").forEach(s=>s.open=true);
+      target.scrollIntoView({block:"start"});
+      target.tabIndex=-1;
+      target.focus({preventScroll:true});
+    });
     const expand = main.querySelector("#gov-expand");
     const steps = [...main.querySelectorAll(".gov-step")];
     const refresh = () => { expand.textContent = steps.every(s=>s.open) ? "全部收起" : "全部展开"; };

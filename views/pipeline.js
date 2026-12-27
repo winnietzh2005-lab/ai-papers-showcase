@@ -205,9 +205,19 @@
     }).join("")}</dl>` : '<p class="muted">未记录可展示的分项。</p>';
   }
 
+  // 仅解释记录中实际出现的 HTTP 状态，不从分页偏移推断故障原因。
+  function explainFailure(code) {
+    if(code==null) return "未取得 HTTP 响应。请核对原始日志中的连接和超时记录。";
+    if(code===403) return "服务端拒绝访问。请检查接口使用条件与请求配置，暂停重复请求。";
+    if(code===429) return "请求过于频繁。请按服务端要求等待并降低采集频率。";
+    if(code>=500 && code<600) return "服务端处理失败。请复查对应分页和时间窗，遵守退避重试限制。";
+    if(code>=400 && code<500) return "请求未获接受。请核对查询参数、资源地址及访问条件。";
+    return "该请求记录为失败。请查阅原始日志确认原因。";
+  }
+
   function detail(r) {
     const times = {reported:"报告耗时", timestamps:"由起止时间相减，精度取决于时间戳", resumed:"本次续采用时，起止时间覆盖历史批次"};
-    const failures = r.errors.map(e => `<li>${e.http == null ? "无 HTTP 状态码" : "HTTP " + fmtNum(e.http)} · ${fmtNum(e.count)} 次${e.start == null ? "" : " · 分页偏移 start=" + esc(e.start)}</li>`);
+    const failures = r.errors.map(e => `<li>${e.http == null ? "无 HTTP 状态码" : "HTTP " + fmtNum(e.http)} · ${fmtNum(e.count)} 次${e.start == null ? "" : " · 分页偏移 start=" + esc(e.start)}<br>${explainFailure(e.http)}</li>`);
     const nature = {real_arxiv_oai_pmh:"真实采集",real_arxiv_api:"真实采集",test_sample:"测试样例",
       mock:"模拟数据",synthetic:"人工样例",fixture:"测试夹具"};
     const inputs = r.inputs.map(i => `<li>${code(i.path || "路径未提供或未公开")}
@@ -218,7 +228,7 @@
       ${r.experiment ? `<a class="btn" href="${esc(PS.router.buildHash("experiments",{exp:r.experiment,run:r.run_id}))}">查看该次 ${esc(r.experiment)} 实验报告</a>` : ""}
       ${r.parameters.resumed ? '<p class="note info">请求与输出按累计数列示。收到、有效和重复只统计本次续采。</p>' : ""}
       ${r.warnings.map(w=>`<p class="note warn">${esc(w)}</p>`).join("")}
-      ${failures.length ? `<h3>失败请求</h3><ul class="note warn">${failures.join("")}</ul>` : ""}
+      ${failures.length ? `<h3>失败请求</h3><p class="muted">按状态码提供排查建议，具体原因需结合原始日志判断。</p><ul class="note warn">${failures.join("")}</ul>` : ""}
       <h3>关键计数</h3>${list(r.counts)}
       ${Object.keys(r.checks).length ? `<h3>一致性与检查结果</h3><ul class="identities">${Object.entries(r.checks).map(([k,v]) =>
         `<li><span>${esc(checks[k] || k)}</span>${PS.checkMark(v)}</li>`).join("")}</ul>` : ""}

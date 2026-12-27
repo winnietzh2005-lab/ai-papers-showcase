@@ -32,6 +32,7 @@
     }
     PS.state.userState = d || empty();
     PS.state.localEnabled = !!d;
+    if (!d?.rules.some(r=>r.field==="keyword")) PS.clearWatchCache?.();
     const note = document.getElementById("static-note");
     if (note && supported()) note.textContent = d ? "文献保存在本机" : "公开快照 · 无服务端写入";
   }
@@ -73,9 +74,9 @@
     return t;
   }
   function add(field, raw) {
-    const value=raw.trim();
-    if(!["keyword","category"].includes(field) || value.length<2 || value.length>80)
-      throw new Error("订阅条件应为 2 至 80 个字符。");
+    const value=raw.trim().replace(/\s+/gu," ");
+    if(!["keyword","category"].includes(field) || value.length<2 || value.length>80 || !/[\p{L}\p{N}]/u.test(value))
+      throw new Error("订阅条件应为 2 至 80 个字符，并含字母或数字。");
     return save(d=>{
       const old=d.rules.find(x=>x.field===field && x.value.toLowerCase()===value.toLowerCase());
       if(old) return {created:false,rule:old};
@@ -94,7 +95,7 @@
     });
   }
   let catalog;
-  async function feed(params) {
+  async function feed(params,onProgress) {
     const papers=await PS.loadStaticPapers();
     if (!active()) throw new Error(problem || "本机文献库未开启。");
     if (!catalog) {
@@ -111,16 +112,18 @@
     const read=new Set(us.read.map(p=>p.paper_id));
     const rules=us.rules.map(r=>({...r,term:r.value.toLowerCase(),count:0,alerts:0}));
     const view=params.get("view"), selected=params.get("rule_id"), status=params.get("status");
+    const words=rules.filter(r=>r.field==="keyword");
+    const index=words.length ? await PS.subscriptionHits(papers,words,onProgress) : null;
     const totals={matches:0,alerts:0,recent:0}, items=[];
     // 单次扫描 O(论文数 × 订阅数)，多规则命中同一篇只展示一次。
-    for(const p of papers) {
+    for(const [i,p] of papers.entries()) {
       const matches=[], alerts=[];
       const day=p.published_at?.slice(0,10);
       const recent=from && day>=from && day<=to;
       if (recent) totals.recent++;
-      const title=(p.title||"").toLowerCase();
+      const title=index?.fold(p.title||"");
       for(const r of rules) {
-        if(r.field==="category" ? !(p.categories||[]).includes(r.value) : !title.includes(r.term)) continue;
+        if(r.field==="category" ? !(p.categories||[]).includes(r.value) : !title.includes(r.term) && !index.matches(r.id,i)) continue;
         r.count++; matches.push(r.id);
         if(Date.parse(p.collected_at)>r.since) { r.alerts++; alerts.push(r.id); }
       }

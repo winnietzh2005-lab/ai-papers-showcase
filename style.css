@@ -1165,3 +1165,33 @@ input[aria-invalid="true"], select[aria-invalid="true"] { border-color: var(--ba
   .net-list button { padding:7px; font-size:12px; }
   .lib-local > .btn { white-space:normal; }
 }
+
+/* 六维质量卡与治理报告打印 */
+.quality-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; margin-top:14px; }
+.quality-grid article { display:flex; flex-direction:column; border:1px solid var(--border); border-radius:10px;
+  padding:15px 16px; background:var(--surface-subtle); overflow-wrap:anywhere; }
+.quality-grid article>div { display:flex; align-items:center; justify-content:space-between; gap:5px; font-size:14px; }
+.quality-grid span { border-radius:6px; padding:2px 7px; font-size:12px; font-weight:500; }
+.q-ok { color:var(--ok); background:var(--ok-soft); }
+.q-warn { color:#92400e; background:#fff2d7; }
+.q-bad { color:#991b1b; background:#fee2e2; }
+.quality-grid strong { font-size:25px; line-height:1.4; margin:8px 0 3px; font-variant-numeric:tabular-nums; }
+.quality-grid p,.quality-grid small { margin:0 0 3px; font-size:13px; line-height:1.55; }
+.quality-grid small { font-size:12px; color:var(--text-secondary); margin-bottom:9px; }
+.quality-grid button { margin-top:auto; align-self:flex-start; background:none; border:0; padding:4px 0;
+  cursor:pointer; color:var(--primary); font-weight:600; font-size:13px; }
+.quality-grid button:hover { text-decoration:underline; }
+.gov-report :is(.gov-fields,.gov-lineage,.gov-mix,.gov-step),#gov-files { scroll-margin-top:85px; }
+@media (max-width:1050px) { .quality-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+@media (max-width:580px) { .quality-grid { grid-template-columns:minmax(0,1fr); } }
+@media print {
+  body:has(.quality-panel) { margin:0; background:white; print-color-adjust:exact; }
+  body:has(.quality-panel)>:not(.shell),.shell:has(.quality-panel)>:not(main),
+  main:has(.quality-panel) :is(.page-actions,button,.gov-drill,.gov-panels,.fold,.table-wrap,label) {display:none!important}
+  .shell:has(.quality-panel),main:has(.quality-panel),.gov-report { display:block; margin:0; padding:0; width:100%; min-height:0; }
+  .quality-grid {grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;}
+  .quality-grid article, .gov-notices { break-inside:avoid; padding:10px; }
+  .gov-report .card { padding:10px; box-shadow:none; margin:10px 0; }
+  .gov-report .card:has(.gov-fields) {display:none}
+  .quality-grid strong {font-size:18px}
+}

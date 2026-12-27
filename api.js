@@ -253,10 +253,9 @@
   }
 
   // 仅在明确选择摘要检索后扫描。四路限并发，分块校验失败时拒绝整次查询。
-  async function abstractHits(papers, query, options) {
+  async function scanAbstracts(papers, options, visit) {
     if (!STATIC_DATA.papersVerified || !hasSubtleCrypto()) throw new Error("摘要检索需要已核验的论文列表和 HTTPS 或本机环境。");
     const size=STATIC_DATA.chunkSize, total=Math.ceil(papers.length/size);
-    const hits=new Set();
     let next=0, done=0, failed=false;
     const worker=async()=>{
       while (!failed && next<total) {
@@ -270,13 +269,61 @@
             STATIC_DATA.abstracts.delete(start/size);
             throw new Error("摘要分块内容不完整，请刷新后重试。");
           }
-          rows.forEach((text,i)=>{if(query===null ? !text.trim() : text.toLowerCase().includes(query)) hits.add(start+i);});
+          rows.forEach((text,i)=>visit(text,start+i));
           options.onProgress?.(++done,total);
         } catch (err) { failed=true; throw err; }
       }
     };
     await Promise.all(Array.from({length:Math.min(4,total)},worker));
+  }
+
+  async function abstractHits(papers,query,options) {
+    const hits=new Set();
+    await scanAbstracts(papers,options,(text,i)=>{
+      if (query===null ? !text.trim() : text.toLowerCase().includes(query)) hits.add(i);
+    });
     return hits;
+  }
+
+  // 订阅按连续子串匹配，不能直接套用精确分词索引。未索引的规则共用一次全量扫描。
+  async function subscriptionHits(papers,rules,onProgress) {
+    if (!STATIC_DATA.papersVerified) throw new Error("论文列表未通过核验，无法匹配订阅。");
+    const bundle=await loadStaticBundle();
+    const bytes=Math.ceil(papers.length/8);
+    const lookup=await onceStatic("subscriptions",async()=>{
+      if (!bundle.subscriptions) return {fold:{},masks:{}};
+      const path="data/subscriptions.json";
+      const {data}=await fetchVerifiedJson(path,path,{requireIntegrity:true});
+      if (bundle.subscriptions!==path || data.version!==1 || !data.masks || !data.fold ||
+          data.sha256!==bundle.meta.dataset.sha256 || data.count!==papers.length)
+        throw new Error("订阅索引与当前快照不符，请刷新重试。");
+      return data;
+    });
+    const fold=s=>s.trim().replace(/\s+/gu," ").replace(/[A-Z\u0080-\u{10ffff}]/gu,c=>lookup.fold[c]??c.toLowerCase());
+    const unresolved=new Map(), masks=new Map();
+    const cache=STATIC_DATA.watchCache ||= new Map();
+    const active=new Set(rules.map(r=>fold(r.value)));
+    for(const key of cache.keys()) if(!active.has(key)) cache.delete(key);
+    for(const r of rules) {
+      const term=r.term=fold(r.value);
+      if(cache.has(term)){ masks.set(r.id,cache.get(term)); continue; }
+      const encoded=Object.hasOwn(lookup.masks,term)?lookup.masks[term]:null;
+      if(encoded==null) {
+        if(!unresolved.has(term)) unresolved.set(term,new Uint8Array(bytes));
+        masks.set(r.id,unresolved.get(term));
+      } else {
+        const bits=Uint8Array.from(atob(encoded),c=>c.charCodeAt(0));
+        if(bits.length!==bytes || (papers.length%8 && (bits[bytes-1] >> (papers.length%8))))
+          throw new Error("订阅位图与论文数量不符。");
+        masks.set(r.id,bits);
+      }
+    }
+    if(unresolved.size) await scanAbstracts(papers,{onProgress},(text,i)=>{
+      const abstract=fold(text);
+      for(const [term,bits] of unresolved) if(abstract.includes(term)) bits[i>>3]|=1<<(i&7);
+    });
+    for(const r of rules) cache.set(r.term,masks.get(r.id));
+    return {fold,matches:(id,i)=>!!(masks.get(id)[i>>3] & (1<<(i&7)))};
   }
 
   /** 关键词聚合文件的内容级绑定（快照 / 规则 / 分词版本 / 字段与记录数 / 候选词数）。 */
@@ -383,7 +430,7 @@
 
   function staticBibtex(record) {
     const id = record.paper_id;
-    const title = bibtexEscapeStatic(record.title || "");
+    const title = bibtexEscapeStatic(record.title || "").replace(/[A-Za-z][A-Za-z0-9]*[A-Z][A-Za-z0-9]*/g,"{$&}");
     const authors = (record.authors || []).map(bibtexEscapeStatic).join(" and ");
     const year = String(record.published_at || "").slice(0, 4) || "n.d.";
     const primary = bibtexEscapeStatic(record.arxiv_primary_category || "");
@@ -394,7 +441,7 @@
       `  eprint = {${id}},\n` +
       `  archivePrefix = {arXiv},\n` +
       `  primaryClass = {${primary}},\n` +
-      `  note = {Metadata via arXiv API (course project)}\n}`;
+      `  url = {https://arxiv.org/abs/${id}}\n}`;
   }
 
   /** 静态组合筛选用：按 E6 规则分类表 + papers.json 的 genai_keywords 派生标记得到五组命中。 */
@@ -524,12 +571,8 @@
       }
       if (phraseHit && !phraseHit(paperIndex)) return false;
       if (query) {
-        // 静态版索引不含摘要，检索范围为标题/作者/分类/编号（完整版含摘要）。
-        const haystack = [
-          paper.title, paper.paper_id, (paper.categories || []).join(" "),
-          (paper.authors || []).join(" "),
-        ].join(" ").toLowerCase();
-        if (!haystack.includes(query) && !options.abstractHits?.has(paperIndex)) return false;
+        const fields=[paper.title,paper.paper_id,...(paper.categories||[]),...(paper.authors||[])];
+        if (!fields.some(v=>String(v||"").toLowerCase().includes(query)) && !options.abstractHits?.has(paperIndex)) return false;
       }
       // 分类过滤：categories 内任一分类命中（多标签，不只看主分类）
       if (category && !(paper.categories || []).includes(category)) return false;
@@ -575,6 +618,7 @@
     } else if (sort === "published_asc") {
       items = [...items].sort((a, b) => String(a.published_at || "").localeCompare(String(b.published_at || "")));
     }
+    if (params.get("export")==="bibtex") return items.map(staticBibtex).join("\n\n")+"\n";
     const total = items.length;
     const start = (page - 1) * pageSize;
     const pageItems = items.slice(start, start + pageSize).map((paper) => {
@@ -932,6 +976,8 @@
   PS.staticFallbackMeta = staticFallbackMeta;
   PS.staticSearchPapers = staticSearchPapers; // 供 Node 行为回归验证静态筛选口径
   PS.loadStaticPapers = loadStaticPapers;
+  PS.subscriptionHits = subscriptionHits;
+  PS.clearWatchCache = () => STATIC_DATA.watchCache?.clear();
   PS.loadStaticKeywordChange = loadStaticKeywordChange;
   PS.loadStaticKeywordIndex = loadStaticKeywordIndex;
 })();
