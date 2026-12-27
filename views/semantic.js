@@ -42,7 +42,33 @@
       for (let j = i*d; j < (i+1)*d; j++) sum += docs[j] ** 2;
       norm[i] = Math.sqrt(sum);
     }
-    return {d, papers, clusters, terms, docs, scales, vocab, byId, norm};
+    return {d, papers, clusters, terms, docs, scales, vocab, byId, norm, evaluation:model.evaluation};
+  }
+
+  function evaluationPanel(data) {
+    if (!data) return "";
+    const {rows, macro, k, total, sample, seed, cosine, clusters} = data;
+    const dec = n => n.toFixed(3);
+    const wins = rows.filter(r => r.semantic.ndcg > r.keyword.ndcg).length;
+    const losses = rows.filter(r => r.semantic.ndcg < r.keyword.ndcg).length;
+    const values = (title, row) => `<tr><th scope="row">${title}</th>
+      <td>${dec(row.ndcg)}</td><td>${dec(row.precision)}</td><td>${dec(row.recall)}</td></tr>`;
+    return `<details class="ai-eval">
+      <summary>检索与聚类评估 · ${rows.length} 条查询 · 轮廓系数 ${dec(cosine)}</summary>
+      <div class="ai-metrics">
+        <div class="table-wrap"><table class="data-table">
+          <thead><tr><th>宏平均</th><th>nDCG@${k}</th><th>P@${k}</th><th>R@${k}</th></tr></thead>
+          <tbody>${values("短语",macro.keyword)}${values("LSA",macro.semantic)}</tbody></table></div>
+        <p>从已分簇论文中固定种子 ${seed} 抽取 ${fmtNum(sample)} 篇，覆盖 ${clusters} 簇。用网页量化向量计算余弦轮廓系数，范围 −1 到 1。接近 0 表示簇间分隔较弱。</p>
+      </div>
+      <p>用标题正则匹配作代理标签，未经人工判定。短语在标题和摘要中连续匹配，LSA 按余弦相似度排序。每题取前 ${k} 篇，不足补零。nDCG 对靠前的命中赋更高权重，P 为命中比例，R 为召回率。共 ${total} 题，有正例的 ${rows.length} 题等权平均。标题规则会漏掉同义表述。</p>
+      <details><summary>逐题比较 nDCG · LSA 领先 ${wins} 题，持平 ${rows.length-wins-losses} 题，落后 ${losses} 题</summary>
+        <p>点击查询查看语义结果。右侧列出判定正例的英文标题规则，匹配时忽略大小写。</p>
+        <div class="table-wrap"><table class="data-table"><thead><tr><th>查询</th><th>正例</th><th>短语</th><th>LSA</th><th>标题正则表达式</th></tr></thead>
+        <tbody>${rows.map(r=>`<tr><th scope="row"><a href="${esc(hash({q:r.q}))}">${esc(r.q)}</a></th>
+          <td>${fmtNum(r.relevant)}</td><td>${dec(r.keyword.ndcg)}</td><td>${dec(r.semantic.ndcg)}</td><td><code>${esc(r.pattern)}</code></td></tr>`).join("")}</tbody>
+        </table></div>
+      </details></details>`;
   }
 
   let pending, cacheKey;
@@ -220,6 +246,7 @@
             <p>K-means 在全库向量上分簇，柱长相对最大簇。标签取簇内平均权重超过全库均值最多的词。未分簇 ${fmtNum(papers.length-clusters.reduce((s,c)=>s+c.count,0))} 篇。簇编号仅在当前索引有效。</p>
             <p>主要支持英文。中文按以下词表替换，未识别内容、停用词和词表外词不参与排序。${Object.keys(glossary).join("、")}。</p>
           </details></div>
+        ${evaluationPanel(index.evaluation)}
       </section>
       <div class="ai-columns">
         <details class="card ai-groups" ${window.innerWidth > 760 ? "open" : ""}>

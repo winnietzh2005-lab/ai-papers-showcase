@@ -73,7 +73,7 @@
           `<p>按发布时间切分于 <code>${esc(d.t0)}</code>。共 ${num(s.total_records)} 条，历史 D0 ${num(s.d0_records)} 条，新增窗口 D1 ${num(s.d1_records)} 条（${share(s.d1_records,s.total_records)}），其中时间未定 ${num(s.undetermined_records)} 条。读取错误 ${num(s.read_errors)} 条。</p>` +
           table(["轮次", "全量输出", "增量输出", "缺失", "新增", "字段差异", "一致性"], d.comparisons.map(c =>
             [c.repeat, num(c.left_records), num(c.right_records), c.missing_in_right, c.added_in_right, c.changed_fields, verdict(c.consistent)])),
-          `每轮先全量清洗，再清洗 D1 并合并，排除 D0 首次清洗（未跟踪内存，参考 ${num(d.d0_seconds)} s）。按 paper_id 检查唯一性与字段，行序可使文件摘要不同。本次离线切分不代表网络增量采集成本。`);
+          `${d.design ? "各轮交替安排全量和增量的先后次序" : "每轮先全量清洗，再清洗 D1 并合并"}，排除 D0 首次清洗（未跟踪内存，参考 ${num(d.d0_seconds)} s）。按 paper_id 检查唯一性与字段，行序可使文件摘要不同。本次离线切分不代表网络增量采集成本。`);
       }
       case "E5":
         return body(rqBlock("安全测试、加解密往返与 Git 排除检查结果如何？"),
@@ -113,6 +113,19 @@
       }));
   }
 
+  function designSummary(d) {
+    if (!d.design) return "";
+    const {seed, warmup, rounds, resamples} = d.design;
+    const interval = x => [num(x.median), `${num(x.low)} 至 ${num(x.high)}`];
+    const times = d.groups.map(g => [label(g), ...interval(d.stats[g].duration_seconds.ci)]);
+    if (d.paired && d.consistent) times.push(["同轮增量 − 全量", ...interval(d.paired)]);
+    const sequence = items => items.map(label).join(" → ");
+    return `<div class="bench-design"><h3>耗时不确定性 · ${rounds.length} 轮</h3>
+      ${table(["配置", "中位数 (s)", "95% Bootstrap 区间 (s)"], times)}
+      <p class="card-foot">每组先预热一次，预热结果单独保存。正式轮次按区组随机轮换顺序，种子 ${seed}。从正式轮次有放回抽样 ${num(resamples)} 次，取中位数分布的 2.5% 与 97.5% 分位。${d.paired ? "同轮差值先相减再取中位数。" : ""}轮数少，区间仅供描述本机波动。</p>
+      ${fold("核对执行顺序",table(["轮次","从先到后"],[["预热",sequence(warmup)], ...rounds.map((order,i)=>[i+1,sequence(order)])]))}</div>`;
+  }
+
   function benchmark(d) {
     const available = Object.keys(units).filter(k => d.stats[d.groups[0]][k]);
     const initial = d.stats.full_path ? "duration_seconds" : "peak_memory_mib";
@@ -121,6 +134,7 @@
         `<button class="btn small" data-measure="${k}" aria-pressed="${k===initial}">${units[k]}</button>`).join("")}</div></div>
       <div id="bench-chart" aria-live="polite">${chart(d,initial)}</div>
       <p class="card-foot">相对变化 =（本组中位数 − 基线中位数）÷ 基线中位数。各指标独立从零绘制。${available.includes("cpu_seconds") ? "CPU 为进程累计时间。" : "此运行未测 CPU 时间。"}${available.includes("peak_memory_mib") ? "tracemalloc 跟踪 Python 分配，会影响计时，峰值不等于进程总内存。" : "此运行未跟踪内存。"}</p>
+      ${designSummary(d)}
       ${fold("逐轮测量 · " + d.samples.length + " 条", table(["配置","轮次",...available.map(k=>units[k]),"输出条数","SHA-256 前缀"],
         d.samples.map(r=>[label(r.group), r.repeat,...available.map(k=>r[k]),num(r.output_records),r.clean_sha256.slice(0,12)])))}
     </section>`;
@@ -138,7 +152,7 @@
       <dt>依赖</dt><dd>${esc(values(env.dependencies))}</dd>
       <dt>版本</dt><dd><code>${esc(env.commit || "未记录")}</code> ${env.dirty === true ? "（含未提交修改）" : env.dirty === false ? "（工作区干净）" : ""}</dd>
       <dt>主要参数</dt><dd>${esc(values(r.parameters))}</dd>
-      ${r.detail?.samples ? `<dt>计时与统计</dt><dd>单机 Python · time.perf_counter 墙钟${env.cpu_timer ? " · " + esc(env.cpu_timer) : ""}。保留首轮，以 statistics.quantiles 的 exclusive 法计算四分位数。IQR = Q3 − Q1。</dd>` : ""}
+      ${r.detail?.samples ? `<dt>计时与统计</dt><dd>单机 Python · time.perf_counter 墙钟${env.cpu_timer ? " · " + esc(env.cpu_timer) : ""}。${r.detail.design ? "另存预热轮，" : "保留首轮，"}以 statistics.quantiles 的 exclusive 法计算四分位数。IQR = Q3 − Q1。</dd>` : ""}
       <dt>输入 SHA-256</dt><dd>${hashes.map(h=>`<code>${esc(h || "未记录")}</code>`).join("<br>") || "未记录"}</dd>
     </dl>`);
   }

@@ -112,6 +112,11 @@ code {
 .ai-examples details { margin-left:auto; }
 .ai-examples details[open] { width:100%; }
 .ai-work summary, .ai-reading summary { cursor:pointer; font-weight:600; }
+.ai-eval { border-top:1px solid var(--border); margin-top:14px; padding-top:12px; font-size:13px; }
+.ai-eval p { line-height:1.7; color:var(--text-secondary); }
+.ai-metrics { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr)); gap:16px; margin-top:12px; }
+.ai-eval details .table-wrap { margin-top:10px; max-height:355px; }
+.ai-eval details thead th { position:sticky; top:0; }
 .ai-columns { display:grid; align-items:start; grid-template-columns:minmax(250px,31%) minmax(0,1fr); gap:18px; margin-top:18px; }
 .ai-groups summary { font-size:16px; }
 .ai-all { display:inline-block; margin:12px 0 6px; }
