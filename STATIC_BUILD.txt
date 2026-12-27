@@ -1,6 +1,13 @@
-AI 论文追踪雷达 · 静态只读展示版
-构建时间（UTC）：2026-12-15T08:54:52+00:00
-数据：37065 条 clean 论文（clean.jsonl），E1–E6 实验输出来自 data/results
+PaperScope · AI 学术论文追踪与科研数据分析平台 · 静态只读展示版
+构建时间（UTC）：2026-12-27T05:04:52+00:00
+数据：37065 条 clean 论文（clean.jsonl），clean SHA-256：ab7072c71e703653d38d5cd4790b2d217d22a7145ff23ac8b36a96f6721b0ce0
+bundle 键：assets、briefings、categories、data_manifest、e6、experiment_history、experiments、generated_at、governance、health、keyword_change、keywords、meta、overview、overview_summary、papers、pipeline、semantic、source、storage、timeline、topic_cross
+bundle：未声明 bundle_version（完整 v2 留待后续阶段；当前含 meta / overview_summary / assets 增量键）
+前端资源（22 个）：index.html, style.css, vendor/echarts.min.js, format.js, keyword_change.js, api.js, charts.js, ui.js, router.js, topic_cross.js, views/overview.js, views/discovery.js, views/semantic.js, views/cooccurrence.js, views/analytics.js, views/reports.js, views/library.js, views/governance.js, views/pipeline.js, views/experiments.js, app.js, robots.txt
+E1–E6 实验输出与 E6 分析来自 data/results；meta / overview_summary 与动态版共用 payloads.py 构造函数。
+E6 快照策略：构建开始时一次选定 E6 运行与主题规则（本次 run_dir=20261203_190710_e6，规则来源 e6）；bundle、主题交叉、papers 派生标记与关键词分析产物使用同一版本。
+关键词升降分析：按需加载 data/keyword_change.json（榜单/手动查词聚合）与 data/keyword_index.json（命中索引，收录候选词 760 个与预设短语）；不放入首屏 bundle；分词规则 kw-tokenize-v2；静态版仅支持已收录候选词与预设短语的精确筛选（不退回普通关键词子串检索）。
+数据文件校验清单：bundle.data_manifest 记录 82 个实际写出文件（papers.json / keyword_change.json / keyword_index.json / experiment_history.json / pipeline_runs.json / briefings.json / semantic.json / 75 个摘要分块）的相对路径、字节数与 SHA-256，并绑定数据集摘要、E6 运行与规则、分词版本、字段与记录数；前端按需取文件后先核验原始字节再解析，失败不缓存并拒绝使用（不渲染错位结果）。
 本版本不提供订阅/已读/收藏写入、用户态加密存储与 RBAC 演示；
 论文检索限于标题/作者/分类/编号（完整版支持摘要检索）。
 重建：.\.venv\Scripts\python.exe -X utf8 scripts/build_static.py --force
