@@ -252,6 +252,33 @@
     return STATIC_DATA.abstracts.get(chunk)[index % chunkSize] || "";
   }
 
+  // 仅在明确选择摘要检索后扫描。四路限并发，分块校验失败时拒绝整次查询。
+  async function abstractHits(papers, query, options) {
+    if (!STATIC_DATA.papersVerified || !hasSubtleCrypto()) throw new Error("摘要检索需要已核验的论文列表和 HTTPS 或本机环境。");
+    const size=STATIC_DATA.chunkSize, total=Math.ceil(papers.length/size);
+    const hits=new Set();
+    let next=0, done=0, failed=false;
+    const worker=async()=>{
+      while (!failed && next<total) {
+        options.signal?.throwIfAborted();
+        const start=next++*size;
+        try {
+          await loadStaticAbstract(start);
+          const rows=STATIC_DATA.abstracts.get(start/size);
+          const count=Math.min(size,papers.length-start);
+          if (rows.length!==count || rows.some(x=>typeof x!=="string")) {
+            STATIC_DATA.abstracts.delete(start/size);
+            throw new Error("摘要分块内容不完整，请刷新后重试。");
+          }
+          rows.forEach((text,i)=>{if(query===null ? !text.trim() : text.toLowerCase().includes(query)) hits.add(start+i);});
+          options.onProgress?.(++done,total);
+        } catch (err) { failed=true; throw err; }
+      }
+    };
+    await Promise.all(Array.from({length:Math.min(4,total)},worker));
+    return hits;
+  }
+
   /** 关键词聚合文件的内容级绑定（快照 / 规则 / 分词版本 / 字段与记录数 / 候选词数）。 */
   function assertKeywordChangeBinding(doc, bundle) {
     const KW = PS.keywordChange;
@@ -475,7 +502,16 @@
       phraseHit = KW.hitTester(enc, kwIndex.n);
     }
 
+    const missing=params.get("missing_field");
+    if (missing!==null && ![...STATIC_SUMMARY_FIELDS,"abstract","collected_at","validation_status"].includes(missing))
+      throw new Error("未知治理字段");
     let items = papers.filter((paper, paperIndex) => {
+      if (missing==="abstract") {
+        if (!options.blankAbstracts?.has(paperIndex)) return false;
+      } else if (missing) {
+        const value=paper[missing];
+        if (value!=null && (Array.isArray(value) ? value.length : String(value).trim())) return false;
+      }
       if (exact && paper.paper_id !== exact) return false;
       if (author && !(paper.authors || []).some(name => name.toLowerCase().includes(author))) return false;
       if (titleQuery && !(paper.title || "").toLowerCase().includes(titleQuery)) return false;
@@ -493,7 +529,7 @@
           paper.title, paper.paper_id, (paper.categories || []).join(" "),
           (paper.authors || []).join(" "),
         ].join(" ").toLowerCase();
-        if (!haystack.includes(query)) return false;
+        if (!haystack.includes(query) && !options.abstractHits?.has(paperIndex)) return false;
       }
       // 分类过滤：categories 内任一分类命中（多标签，不只看主分类）
       if (category && !(paper.categories || []).includes(category)) return false;
@@ -748,7 +784,10 @@
         }
       }
       try {
-        return staticSearchPapers(papers, params, { categories: rule && rule.categories, keywordIndex, bundle });
+        const query=(params.get("q")||"").trim().toLowerCase();
+        const hits = query && params.get("include_abstract")==="1" ? await abstractHits(papers,query,options) : null;
+        const blankAbstracts=params.get("missing_field")==="abstract" ? await abstractHits(papers,null,options) : null;
+        return staticSearchPapers(papers, params, { categories: rule && rule.categories, keywordIndex, bundle, abstractHits:hits, blankAbstracts });
       } catch (err) {
         if (keywordIndex && err && (err.code === "keyword_index_corrupt" || err.code === "keyword_index_mismatch")) {
           STATIC_DATA.keywordIndex = null; // 损坏/不匹配的索引不保留缓存，允许重试重新核验
@@ -823,6 +862,10 @@
   async function refreshUserState() {
     const epoch = PS.identity.epoch, seq = ++stateRequest;
     const caps = (PS.meta && PS.meta.capabilities) || {};
+    if (STATIC_MODE && PS.localLibrary?.supported()) {
+      PS.localLibrary.refresh();
+      return PS.state.userState;
+    }
     if (STATIC_MODE || !caps.user_state) {
       PS.state.userState = { subscriptions: [], read: [], favorites: [] };
       return PS.state.userState;
@@ -847,6 +890,7 @@
   }
 
   async function toggleUserKind(kind, paperId) {
+    if (PS.localLibrary?.active()) return PS.localLibrary.toggle(kind,paperId);
     const epoch = PS.identity.epoch;
     if (!canWrite()) {
       PS.toast(
@@ -874,7 +918,7 @@
   }
 
   PS.api = api;
-  PS.addWatch = (field, value) => api("/api/user/watchlist", {
+  PS.addWatch = (field, value) => PS.localLibrary?.active() ? PS.localLibrary.add(field,value) : api("/api/user/watchlist", {
     method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({field,value}),
   });
   PS.loadStaticBundle = loadStaticBundle;

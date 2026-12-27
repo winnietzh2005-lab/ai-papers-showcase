@@ -248,6 +248,71 @@
         <small>${metrics(s.summary)}</small>` : '<small>没有可排序记录</small>'}</div>`).join("")}</div></section>`;
   }
 
+  // 按真实路径的上游、当前节点、下游绘制有向无环图的局部视图。
+  // 点击相邻节点可继续追踪，详情仍复用按运行编号校验的原有入口。
+  function mountFlow(main,status,runs,params,token) {
+    const host=main.querySelector("#flow");
+    const edges=status.flow_edges || [];
+    const index=new Map(runs.map(r=>[r.run_id,r]));
+    const connected=new Set(edges.flatMap(e=>[e.source,e.target]));
+    let current=([params.run,...runs.filter(r=>r.stage==="incremental" && connected.has(r.run_id)).map(r=>r.run_id),
+      ...connected,...index.keys()]).find(id=>index.has(id));
+    if (!current) { host.hidden=true; return; }
+    const cards=(items,field)=>items.map(edge=>{
+      const r=index.get(edge[field]);
+      const uncertain=edge.relation==="resumed_overlap";
+      return r ? `<button class="flow-item${uncertain?" flow-uncertain":""}" data-flow="${esc(r.run_id)}" title="${esc(edge.path)}">
+        <b>${esc(r.name)}</b> · ${duration(r)}
+        <small>${esc(edge.path.split("/").pop())}</small>
+        ${uncertain?"<small>同路径续采 · 版本待核验</small>":""}</button>` : "";
+    }).join("") || '<div class="flow-empty">无明确路径关联</div>';
+    const side=(items,field)=>cards(items.slice(0,5),field)+(items.length>5
+      ? `<details><summary>展开其余 ${items.length-5} 项</summary>${cards(items.slice(5),field)}</details>` : "");
+    function render() {
+      const r=index.get(current);
+      const upstream=edges.filter(e=>e.target===current);
+      const downstream=edges.filter(e=>e.source===current);
+      host.innerHTML=`<div class="card-title-row"><div><h2>运行链路</h2>
+        <p class="card-sub">按文件路径和时间顺序连接。点选上下游节点继续追踪，路径相同不能证明文件内容一致。</p></div>
+        <select aria-label="追踪运行" id="flow-choice">${runs.map(x=>`<option value="${esc(x.run_id)}" ${x.run_id===current?"selected":""}>${esc(x.name)} · ${esc(x.run_id)}</option>`).join("")}</select></div>
+        <div class="flow-layout">
+          <div><h3>上游 · ${upstream.length}</h3>${side(upstream,"source")}</div>
+          <span class="flow-arrow" aria-hidden="true">→</span>
+          <div class="flow-focus"><h3>${esc(r.name)}</h3>${badge(r.status)} · ${duration(r)}
+          <p>${esc(current)}</p><strong>${metrics(r.key_metrics)}</strong>
+          <a class="btn small primary" id="flow-open" href="${esc(link({run:current}))}">查看输入、输出与检查</a></div>
+          <span class="flow-arrow" aria-hidden="true">→</span>
+          <div><h3>下游 · ${downstream.length}</h3>${side(downstream,"target")}</div>
+        </div>
+        <p class="card-sub">仅关联唯一且已完成的上游运行。续采结束晚于下游开始的记录以虚线标出，仅作查证线索。其他时间冲突或来源不唯一时不连线。历史增量输出核验请见<a href="#/governance">数据治理</a>。</p>`;
+      host.querySelector("#flow-choice").onchange=e=>{current=e.target.value;render();host.querySelector("select").focus({preventScroll:true});};
+      host.querySelectorAll("[data-flow]").forEach(btn=>btn.onclick=()=>{
+        current=btn.dataset.flow; render(); host.querySelector("#flow-open").focus({preventScroll:true});
+      });
+    }
+    render();
+    const out=main.querySelector("#flow-check-result"), btn=main.querySelector("#flow-check");
+    btn.onclick=async()=>{
+      btn.disabled=true;
+      out.textContent="正在检查…";
+      try {
+        if (PS.STATIC) {
+          const response=await fetch("data/bundle.json",{cache:"no-store"});
+          if (!response.ok) throw new Error("无法读取最新发布记录");
+          const next=await response.json();
+          if (!next.generated_at) throw new Error("缺少构建时间");
+          if (PS.router.stale(token)) return;
+          const original=await PS.loadStaticBundle();
+          out.textContent=next.generated_at===original.generated_at ? "当前为最新返回的快照 · "+stamp(original.generated_at)+" UTC" : "发布快照已变更，请刷新页面加载。";
+        } else {
+          await PS.api("/api/pipeline/status?refresh=true");
+          if (!PS.router.stale(token)) { PS.toast("运行档案已检查，论文与治理仍为启动快照。","ok"); PS.router.refresh(); }
+        }
+      } catch(err) { out.textContent="检查失败 · "+err.message; }
+      finally { btn.disabled=false; }
+    };
+  }
+
   function table(rows, params) {
     return `<table class="data-table log-table"><thead><tr><th>阶段与运行编号</th><th>状态</th><th>开始时间 · UTC</th>
       <th>耗时</th><th>关键指标</th><th>来源文件</th></tr></thead><tbody>
@@ -317,9 +382,9 @@
     }
     if (PS.router.stale(token)) return;
     const {params,issues} = PS.router.currentRoute();
-    const data = await PS.api("/api/pipeline/runs" + (params.stage ? "?stage="+encodeURIComponent(params.stage) : ""));
+    const data = await PS.api("/api/pipeline/runs");
     if (PS.router.stale(token)) return;
-    const rows = data.runs.filter(r=> !params.status || (params.status==="attention" ? r.attention : r.status===params.status));
+    const rows = data.runs.filter(r=>(!params.stage || params.stage===r.stage) && (!params.status || (params.status==="attention" ? r.attention : r.status===params.status)));
     const option = (key,text,current)=>`<option value="${esc(key)}" ${key===current ? "selected" : ""}>${esc(text)}</option>`;
     main.innerHTML = PS.ui.pageHeader({
       title:"运行台账",
@@ -327,7 +392,10 @@
       actions:'<a class="btn" href="#/governance">数据治理</a><a class="btn primary" href="#/experiments">实验中心</a>',
     }) + `<div class="grid log-page">${status.warnings.map(w=>`<div class="note warn">${esc(w)}</div>`).join("")}
       ${issues.length ? '<div class="note warn">已忽略无效的筛选条件或运行编号。</div>' : ""}
+      <div class="lib-ops"><button class="btn small" id="flow-check" ${!data.runs.length?"disabled":""}>${PS.STATIC?"检查发布更新":"刷新运行档案"}</button>
+        <span class="muted" role="status" id="flow-check-result">${PS.STATIC?"仅检查已发布的快照，不连接采集进程。":"重新读取落盘记录，10 秒内复用检查结果。论文与治理保持启动快照。"}</span></div>
       ${overview(status)}
+      <section class="card" id="flow" aria-label="运行链路"></section>
       <section class="card log-history"><div class="card-title-row">
       <div><h2>运行记录 <span class="meta">${rows.length} / ${status.total}</span></h2>
       <p class="card-sub">按开始时间倒序，缺失时间排在末尾。包含重复运行与探测。</p></div>
@@ -340,6 +408,7 @@
       <dialog class="log-dialog" aria-labelledby="log-title">
         <form method="dialog"><h2 id="log-title">运行详情</h2><button class="btn small" autofocus>关闭</button></form>
         <div class="log-content"></div></dialog>`;
+    mountFlow(main,status,data.runs,params,token);
     bind(main, token, params);
   };
 })();

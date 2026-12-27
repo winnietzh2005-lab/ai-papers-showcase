@@ -84,14 +84,40 @@
     </header>`;
   }
 
-  /* ---------- 用户态按钮（仅动态且能力允许写入时渲染） ---------- */
+  /* ---------- 浏览器本地操作与动态用户库权限分别判断 ---------- */
   function kindButtons(paperId, { small = true } = {}) {
+    if (PS.localLibrary?.active()) return kindControls(paperId,small);
     if (!PS.canWrite()) return "";
+    return kindControls(paperId,small);
+  }
+
+  function kindControls(paperId,small) {
     const kinds = ["subscriptions", "read", "favorites"];
     return kinds.map((kind) => {
       const on = PS.hasUserKind(kind, paperId);
       return `<button type="button" class="btn ${small ? "small" : ""} ${on ? "on" : ""}" data-kind="${kind}" data-paper="${esc(paperId)}" aria-pressed="${on ? "true" : "false"}">${esc(PS.kindLabel(kind))}${on ? " ✓" : ""}</button>`;
     }).join("");
+  }
+
+  async function downloadBib(ids, button) {
+    if (!ids.length || button.disabled) return;
+    button.disabled=true;
+    const label=button.textContent;
+    try {
+      const rows=[];
+      for(const id of new Set(ids)) {
+        button.textContent=`引用 ${rows.length+1} / ${ids.length}`;
+        const bib=await PS.api("/api/papers/"+encodeURIComponent(id)+"/bibtex");
+        if(typeof bib!=="string" || !bib.trim().startsWith("@")) throw new Error("引用内容无效");
+        rows.push(bib.trim());
+      }
+      const a=document.createElement("a");
+      a.href=URL.createObjectURL(new Blob([rows.join("\n\n")+"\n"],{type:"application/x-bibtex;charset=utf-8"}));
+      a.download="PaperScope-"+(ids.length===1 ? ids[0].replace(/[^a-z0-9_.-]/gi,"_") : rows.length+"-papers")+".bib";
+      a.click();
+      setTimeout(()=>URL.revokeObjectURL(a.href),30000);
+    } catch (err) { toast("未生成文件："+err.message,"err"); }
+    finally { button.disabled=false; button.textContent=label; }
   }
 
   function bindKindButtons(root, onChanged) {
@@ -176,6 +202,7 @@
           <a class="btn small" target="_blank" rel="noopener noreferrer" href="https://arxiv.org/abs/${encodeURIComponent(record.paper_id)}">arXiv 页面 ↗</a>
           ${kindButtons(record.paper_id)}
           <button type="button" class="btn small" id="bibtex-btn">显示 BibTeX</button>
+          <button type="button" class="btn small" id="bib-download">下载 .bib</button>
         </div>
         <div id="bibtex-area" class="bibtex-area" hidden></div>
       </div>`;
@@ -201,6 +228,7 @@
         finally { btn.disabled = false; }
       });
     });
+    mask.querySelector("#bib-download").onclick=e=>downloadBib([record.paper_id],e.currentTarget);
     mask.querySelector("#bibtex-btn").addEventListener("click", async () => {
       const area = mask.querySelector("#bibtex-area");
       area.hidden = false;
@@ -272,7 +300,7 @@
   PS.toast = toast;
   PS.ui = {
     icon, chip, modeChip, snapshotChip, provenanceBadge, pageHeader,
-    kindButtons, bindKindButtons, openDetail, closeDialog,
+    kindButtons, bindKindButtons, openDetail, closeDialog, downloadBib,
     openDrawer, closeDrawer,
     isDrawerOpen: () => drawer.open,
   };

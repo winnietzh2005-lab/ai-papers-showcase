@@ -549,6 +549,60 @@
           </div>`;
       }
 
+      // 与交叉矩阵复用同一月份的并集与交集。只绘制非零交集，保留零值与未知状态的区别。
+      function networkPairs() {
+        return groupKeys.flatMap((a,i)=>groupKeys.slice(i+1).map(b=>
+          TC.pairDetail(prevEntry,currEntry,a,b,groupKeys,tx.prev,tx.curr)))
+          .filter(d=>d.both>0).sort((a,b)=>b.both-a.both);
+      }
+      function networkHtml() {
+        const pairs=networkPairs();
+        const active=pairs.find(d=>TC.cellKey(d.a,d.b,groupKeys)===tx.cellKey);
+        const d=active || TC.pairDetail(prevEntry,currEntry,tx.cellA,tx.cellB,groupKeys,tx.prev,tx.curr);
+        const labels=d.isDiagonal?TC.labelOf(d.a):TC.labelOf(d.a)+" × "+TC.labelOf(d.b);
+        const path=linkFor(d.isDiagonal?"group":"pair",d.both,tcCell(d.a,d.b));
+        return `<article class="card net-card">
+          <div class="card-title-row"><div><h3>${esc(TC.monthLabel(tx.curr))} · 主题关联网络</h3>
+          <p class="card-sub">节点大小表示主题篇数，连线粗细表示共同命中篇数。位置固定，不表示相似度。选择节点或连线查看论文。</p></div></div>
+          <div class="net-layout"><div id="tx-network" role="img" aria-label="五组主题及其交集。右侧列表可用键盘选择关系。"></div>
+          <div class="net-side"><div class="net-current"><small>已选 · ${esc(labels)}</small>
+          <strong>${d.both==null?"未知":fmtNum(d.both)+" 篇"}</strong>
+          ${d.isDiagonal?"":`<span>交并比 ${esc(TC.jaccardText(d.pairCurr))}</span>`}
+          <div>${linkAnchor("network",path,"查看对应论文","按当前选择进入论文探索")}</div></div>
+          <div class="net-list">${pairs.map(row=>`<button type="button" data-net-a="${esc(row.a)}" data-net-b="${esc(row.b)}"
+             aria-pressed="${row===active}" title="${esc(TC.fullName(row.a)+" × "+TC.fullName(row.b))}">
+             ${esc(TC.abbrOf(row.a))} × ${esc(TC.abbrOf(row.b))}<b>${fmtNum(row.both)}</b></button>`).join("") || "当月没有可展示的非零交集。"}</div>
+          <small>Gen 为生成式 AI 短语组。共同命中不代表论文互相引用。</small></div></div></article>`;
+      }
+      function drawNetwork() {
+        const instance=PS.charts.chart("tx-network");
+        if (!instance) return;
+        const totals=groupKeys.map(k=>TC.pairDetail(null,currEntry,k,k,groupKeys,null,tx.curr).both);
+        const max=Math.max(1,...totals);
+        const pairs=networkPairs();
+        const nodes=groupKeys.map((key,i)=>{
+          const angle=-Math.PI/2+2*Math.PI*i/groupKeys.length;
+          const selected=key===tx.cellA || key===tx.cellB;
+          return {id:key,name:TC.abbrOf(key),value:totals[i],x:Math.round(100*Math.cos(angle)),y:Math.round(100*Math.sin(angle)),
+            symbolSize:30+28*Math.sqrt((totals[i]||0)/max),
+            itemStyle:{color:PS.topicColor(key),borderColor:selected?"#c7dbff":"#fff",borderWidth:selected?5:2}};
+        });
+        const links=pairs.map(d=>{
+          const selected=TC.cellKey(d.a,d.b,groupKeys)===tx.cellKey;
+          return {source:d.a,target:d.b,value:d.both,lineStyle:{
+            color:selected?"#2256cc":"#90a9d0",opacity:selected?1:0.58,width:1+7*d.both/pairs[0].both}};
+        });
+        const edgeTitle=r=>TC.labelOf(r.source)+" × "+TC.labelOf(r.target);
+        instance.setOption({animation:false,tooltip:{trigger:"item",confine:true,renderMode:"richText",
+          formatter:p=>(p.dataType==="edge"?edgeTitle(p.data):TC.labelOf(p.data.id))+" · "+(p.data.value==null?"未知":fmtNum(p.data.value)+" 篇")},
+          series:[{type:"graph",layout:"none",left:36,right:36,top:44,bottom:44,roam:false,
+            data:nodes,links,label:{show:true,color:"#fff",fontWeight:700},
+            emphasis:{focus:"adjacency",lineStyle:{opacity:1,color:"#2256cc"}}}]});
+        instance.on("click",p=>{
+          const {source,target,id}=p.data;
+          selectCell(source||id,target||id,false);
+        });
+      }
       function innerHtml() {
         const comp = TC.compositionStats(prevEntry, currEntry, tx.topic, tx.curr, tx.prev);
         const model = TC.matrixModel(currEntry, tx.matrix, groupKeys);
@@ -563,6 +617,7 @@
           ${urlNote ? `<div class="note warn" id="tx-url-note" role="alert">${esc(urlNote.trim())}</div>` : `<div class="note warn" id="tx-url-note" role="alert" hidden></div>`}
           ${bindingHtml()}
           <div id="tx-topics" class="tx-topics" role="group" aria-label="分析主题">${topicTabsHtml()}</div>
+          ${networkHtml()}
           ${composeHtml(comp)}
           <article class="card tx-matrix-card" aria-labelledby="tx-matrix-title">
             <div class="card-title-row">
@@ -603,6 +658,7 @@
       function rerender(focusSelector) {
         const y = typeof window.scrollY === "number" ? window.scrollY : 0;
         txSection.innerHTML = innerHtml();
+        drawNetwork();
         if (focusSelector) {
           const target = txSection.querySelector(focusSelector);
           if (target && typeof target.focus === "function") {
@@ -652,6 +708,13 @@
 
       txSection.addEventListener("click", (event) => {
         const closest = (sel) => (event.target && event.target.closest ? event.target.closest(sel) : null);
+        const edge=closest("[data-net-a]");
+        if (edge) {
+          const {netA:a,netB:b}=edge.dataset;
+          selectCell(a,b,false);
+          txSection.querySelector(`[data-net-a="${a}"][data-net-b="${b}"]`)?.focus({preventScroll:true});
+          return;
+        }
         const topicBtn = closest("[data-tx-topic]");
         if (topicBtn) { selectTopic(topicBtn.dataset.txTopic, true); return; }
         const cellBtn = closest("[data-tx-cell]");
@@ -702,6 +765,7 @@
       });
 
       txSection.innerHTML = innerHtml();
+      drawNetwork();
 
       if (tx.routeFrom) {
         const st = PS.state.analytics || {};

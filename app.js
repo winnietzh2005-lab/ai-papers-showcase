@@ -53,7 +53,7 @@
     const footer = document.getElementById("footer");
     if (footer) {
       footer.innerHTML = isStatic
-        ? `<p>PaperScope 静态只读展示版：数据为构建时快照（clean 数据集与 <code>data/results</code> 实验输出），前端不硬编码数据点。本版本不提供订阅 / 已读 / 收藏写入、用户态加密存储与 RBAC 演示，也不请求用户态或管理接口；完整交互请在项目本机运行 <code>python -m ai_papers serve</code>。${meta && meta.legacy_bundle ? "（当前为旧版构建包，能力按保守处理。）" : ""}</p>`
+        ? `<p>PaperScope 静态只读展示版：数据为构建时快照（clean 数据集与 <code>data/results</code> 实验输出），前端不硬编码数据点。${meta?.browser_features?.local_library ? "本机文献库由你选择开启，记录仅存于当前浏览器，未加密。" : "本快照未启用本机文献库。"}本站不请求服务端用户态或管理接口。${meta && meta.legacy_bundle ? "（当前为旧版构建包，能力按保守处理。）" : ""}</p>`
         : `<p>PaperScope · 所有图表数据均来自真实运行输出（clean 数据集与 <code>data/results</code> E1–E6 实验记录），前端不硬编码数据点。演示级安全：<code>X-Role</code> / <code>X-User</code> 请求头可被伪造，仅用于课堂演示（界面角色文字：readonly＝读者 / admin＝管理员 / none＝无权限，接口角色值不变）；订阅 / 已读 / 收藏 payload 在 SQLite 中以 AES-256-GCM 加密存储。</p>`;
     }
   }

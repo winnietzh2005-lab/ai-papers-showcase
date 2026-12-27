@@ -2,7 +2,7 @@
  * - 动态版：角色 readonly 显示为「读者」，按 meta.capabilities 提示个人操作是否可用；
  *   保留接口角色值（readonly / admin / none）、RBAC 与「演示身份，未登录认证」警告；
  *   管理员存储详情默认折叠。
- * - 静态版：不请求用户态或管理接口，不渲染写入控件；优先提供返回论文探索与研究总览
+ * - 静态版：个人文献库经用户开启后只保存在浏览器。未开启时提供论文探索与研究总览
  *   （导出月度数据）的引导，技术说明默认折叠。
  */
 (function () {
@@ -124,6 +124,7 @@
   }
 
   async function mountWatchlist(root, token, canWrite) {
+    const local=PS.localLibrary?.active() ? PS.localLibrary : null;
     let view="matches", status="all", query="", selected="", page=1, seq=0;
     let data, busy=false;
     const epoch = PS.identity.epoch;
@@ -138,7 +139,7 @@
       page = result.page;
       const pages = Math.ceil(result.total/data.page_size);
       const hint = {
-        matches:"标题或摘要包含关键词，或任一分类命中。多条订阅命中同一篇时合并展示。",
+        matches:local ? "标题包含关键词，或任一分类命中。多条规则按论文去重。" : "标题或摘要包含关键词，或任一分类命中。多条订阅命中同一篇时合并展示。",
         alerts:"订阅或上次确认后采集的匹配记录，可能含旧文更新。确认提醒不会标记论文已读。",
         recent:data.recent_from ? `全库发表日期 ${data.recent_from} 至 ${data.recent_to}（UTC），以快照最晚发表日为准。` : "当前快照没有有效发表日期。",
         subscriptions:"按加入顺序倒排。取消单篇订阅会保留收藏与阅读状态。",
@@ -157,7 +158,7 @@
             </select>
             <button class="btn primary">添加订阅</button>
           </form>` : ""}
-          <p class="card-sub">关键词按连续文本匹配，忽略大小写。领域按 arXiv 分类匹配。</p>
+          <p class="card-sub">关键词按${local?"标题":"标题或摘要"}连续文本匹配，忽略大小写。领域按 arXiv 分类匹配。</p>
           ${data.rules.length?`<button class="lib-select lib-all" data-rule="" aria-pressed="${!selected && ["matches","alerts"].includes(view)}">全部订阅</button>`:""}
           ${data.rules.map(r=>renderRule(r,r.id===selected,canWrite)).join("")}
         </details>
@@ -172,6 +173,7 @@
               ${[["all","全部状态"],["unread","仅未读"],["read","仅已读"]].map(([key,label])=>`<option value="${key}" ${status===key?"selected":""}>${label}</option>`).join("")}
             </select>`:""}
             ${personal()?`<form id="lib-find"><input type="search" aria-label="搜索个人文献" placeholder="标题、编号或分类" maxlength="200" value="${esc(query)}"><button class="btn small">搜索</button></form>`:""}
+            ${personal() && result.items.length ? '<button type="button" class="btn small" data-bib>下载本页 .bib</button>' : ""}
             <strong role="status">${fmtNum(result.total)} 篇</strong>
           </div>
           ${result.items.map(item=>renderPaper(item,rules,PS.hasUserKind("read",item.paper_id),canWrite)).join("") ||
@@ -190,7 +192,7 @@
       if (selected) params.set("rule_id",selected);
       root.setAttribute("aria-busy","true");
       try {
-        const next = await PS.api(watchApi+"?"+params);
+        const next = local ? await local.feed(params) : await PS.api(watchApi+"?"+params);
         if (stale() || request!==seq) return;
         if (PS.state.userState.error) throw new Error("用户记录读取失败，请检查服务和密钥后重试。");
         data = next;
@@ -246,6 +248,12 @@
       if (!btn || busy || stale()) return;
       const d=btn.dataset;
       if ("retry" in d) { PS.router.refresh(); return; }
+      if ("bib" in d) {
+        const ids=[...root.querySelectorAll("[data-open]")].map(x=>x.dataset.open);
+        if (!ids.length) PS.toast("本页没有可导出的在库论文。","err");
+        else await PS.ui.downloadBib(ids,btn);
+        return;
+      }
       if (d.open) { PS.ui.openDetail(d.open,btn,reload); return; }
       if (d.kind) { change(()=>PS.toggleUserKind(d.kind,d.paper)); return; }
       if (d.ack || d.cancel) {
@@ -255,10 +263,12 @@
           : `取消订阅「${rule.value}」？单篇订阅、收藏和阅读状态保持不变。`)) return;
         change(async()=>{
           if (d.ack) {
-            await PS.api(`${watchApi}/${id}/ack?snapshot=${encodeURIComponent(data.snapshot)}`,{method:"POST"});
+            if (local) local.update(id,true);
+            else await PS.api(`${watchApi}/${id}/ack?snapshot=${encodeURIComponent(data.snapshot)}`,{method:"POST"});
             return "提醒已确认";
           }
-          await PS.api(`${watchApi}/${id}`,{method:"DELETE"});
+          if (local) local.update(id,false);
+          else await PS.api(`${watchApi}/${id}`,{method:"DELETE"});
           if (selected===id) selected="";
           page=1;
           return "已取消研究订阅";
@@ -287,7 +297,38 @@
       let bundle = null;
       try { bundle = await PS.loadStaticBundle(); } catch (_) { /* 极端情况下仅展示文字说明 */ }
       if (PS.router.stale(token)) return;
-      main.innerHTML = staticLibraryHtml(meta, bundle);
+      const local=PS.localLibrary;
+      if (!local?.supported()) {
+        main.innerHTML=staticLibraryHtml(meta,bundle);
+        return;
+      }
+      local.refresh();
+      const active=local.active();
+      main.innerHTML=PS.ui.pageHeader({
+        eyebrow:"研究工作台 · MY LIBRARY", title:"我的文献",
+        subtitle:`公开快照 · 采集截至 ${esc(shortDate(meta.dataset.latest_collected_at))}。新提醒随快照更新，首次订阅只建立基线。`,
+        actions:'<a class="btn" href="#/discovery">探索论文</a>',
+      })+`<section class="card lib-local">
+        <div><h2>${active?"本机文献库已开启":"把感兴趣的研究保存在这台设备上"}</h2>
+        <p class="card-sub">可收藏、标记已读、订阅单篇或跟踪标题关键词与领域。记录仅存在当前浏览器，未加密，不跨设备同步。请勿填写敏感信息。</p></div>
+        ${active || local.error()?'<button class="btn small" id="lib-clear">清除本机文献库</button>':'<button class="btn primary" id="lib-enable">开启本机文献库</button>'}
+        <details class="fold" id="lib-static-details"><summary>存储与提醒说明</summary>
+          <p>浏览器使用 localStorage 保存论文编号、添加时间、订阅条件和采集水位。同源页面可以读取，清理站点数据会删除记录。此站不向服务器提交个人记录。请勿在公用电脑上保留个人资料。</p>
+          <p>在同一浏览器和站点重新打开更新后的快照，晚于订阅或上次确认水位采集的匹配论文会进入“新提醒”，其中可能有旧文更新。要查看当前快照最近七天的论文，请点“最近发表”。</p>
+        </details><div id="lib-error" role="alert" ${local.error()?"":"hidden"} class="note danger">${esc(local.error())}</div>
+        </section>${active?'<div id="lib-work"><p class="spin">正在匹配订阅…</p></div>':""}`;
+      main.querySelector(".lib-local").onclick=event=>{
+        const id=event.target.id;
+        try {
+          if (id==="lib-enable") local.enable();
+          else if (id==="lib-clear" && confirm("清除当前浏览器的全部订阅、收藏和阅读记录？此操作无法撤销。")) local.clear();
+          else return;
+          PS.router.refresh();
+        } catch (err) {
+          const box=main.querySelector("#lib-error"); box.hidden=false; box.textContent=err.message;
+        }
+      };
+      if (active) await mountWatchlist(main.querySelector("#lib-work"),token,true);
       return;
     }
 

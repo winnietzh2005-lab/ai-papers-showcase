@@ -35,6 +35,7 @@
     let entry = charts.get(id);
     if (entry && (entry.instance.isDisposed() || entry.el !== el)) {
       if (entry.observer) entry.observer.disconnect();
+      if (!entry.instance.isDisposed()) entry.instance.dispose();
       charts.delete(id);
       entry = null;
     }

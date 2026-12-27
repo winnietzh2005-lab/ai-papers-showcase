@@ -14,7 +14,7 @@
  * - 保留路由 token + 每次 loadPage 递增序号 seq 与 AbortController：只有最新请求能更新结果；
  *   证据异步响应同样受 token 保护，不覆盖新路由。
  * - 无效日期、反向区间、越界页码均有可见提示；越界页码改为最后一页/第 1 页，不静默扩大范围。
- * - 静态只读分支不提供写入；摘要分块仍只在打开详情时按需加载。
+ * - 静态站只提供可选的浏览器本地操作，摘要按需读取或按明确条件扫描。
  */
 (function () {
   "use strict";
@@ -71,6 +71,7 @@
 
     /* URL → 视图状态：先清掉全部旧条件（联动进入不会带入无关旧搜索条件），再套用已校验参数 */
     b.q = rp.q || "";
+    b.includeAbstract = !!(PS.STATIC && b.q && rp.include_abstract === "1");
     for (const key of Object.keys(advanced)) b[key] = rp[key] || "";
     b.category = rp.category || "";
     b.date_from = rp.date_from || "";
@@ -171,17 +172,18 @@
     const isStatic = PS.STATIC || (meta && meta.mode === "static_readonly");
     const scopeText = caps.abstract_search
       ? `检索范围：${searchNames}（含摘要子串）`
-      : `检索范围：${searchNames}（不含摘要）`;
+      : `默认检索：${searchNames}（不含摘要）`;
     const role = (PS.identity && PS.identity.role) || "readonly";
     const roleName = PS.roleLabel(role);
-    const canWrite = PS.canWrite();
+    const canWrite = PS.canWrite() || !!PS.localLibrary?.active();
     // 严格 === true：旧静态包（含 Phase 1.1 有 meta 但缺能力键）按不支持处理，不展示「已匹配」。
     const genaiSupported = caps.genai_keywords_filter === true;
     const topicCrossSupported = caps.topic_cross === true;
     const keywordSupported = caps.keyword_change === true;
     let capHint;
     if (isStatic) {
-      capHint = "静态只读快照：不提供订阅 / 已读 / 收藏写入，也不请求用户态接口。";
+      capHint = PS.localLibrary?.supported() ? (canWrite ? "本机文献库已开启。收藏、已读和订阅仅保存在本浏览器。" : "开启本机文献库后可收藏、标记已读和订阅。")
+        : "静态只读快照：不提供订阅 / 已读 / 收藏写入，也不请求用户态接口。";
     } else if (canWrite) {
       capHint = `当前演示身份：${roleName}（readonly/admin）· 可执行订阅 / 已读 / 收藏（写入隔离用户态存储）。`;
     } else if (caps.user_state_configured === false) {
@@ -192,7 +194,7 @@
       capHint = `当前演示身份：${roleName} · 当前配置下个人操作不可用。`;
     }
     const subtitle = isStatic
-      ? "静态只读快照中的论文浏览：检索覆盖标题、作者、分类与编号，<b>不检索摘要</b>；可查看详情与导出 BibTeX，不提供写入。"
+      ? "默认检索标题、作者、分类与编号，不检索摘要。可组合筛选条件，选择多篇论文下载 BibTeX。"
       : "在正式 clean 数据集中检索、筛选与排序论文元数据，查看详情、导出 BibTeX；订阅 / 已读 / 收藏经请求头演示身份写入加密用户态。";
     const chips = [PS.ui.snapshotChip(), PS.ui.chip(esc(scopeText))];
     if (!isStatic) chips.push(PS.ui.chip(`当前身份：${esc(roleName)}`));
@@ -263,12 +265,13 @@
             <input type="search" id="br-${key}" value="${esc(b[key])}" autocomplete="off"></label>`).join("")}</div>
           <p class="hint">条件同时生效。相关度优先使用标题条件，其次使用关键词或精确筛选。标题完全匹配、前缀匹配、包含、其他依次排列，同级按发布时间倒序。</p>
         </details>
+        ${meta?.browser_features?.abstract_scan ? `<label class="check br-abstract"><input type="checkbox" id="br-abstract" ${b.includeAbstract?"checked":""}>关键词也搜摘要（首次加载全部摘要）</label>` : ""}
         <div class="filter-actions">
           <button type="submit" class="btn primary" id="br-search">搜索</button>
           <button type="button" class="btn" id="br-reset">重置</button>
         </div>
       </form>
-      <p class="caps-hint" id="br-caps">${esc(capHint)}</p>
+      <p class="caps-hint" id="br-caps">${esc(capHint)} ${PS.localLibrary?.supported()?'<a href="#/library">我的文献 →</a>':""}</p>
       <div class="result-head" id="br-head">
         <div class="result-head-main">
           <div class="result-summary" id="br-summary" aria-live="polite">加载中…</div>
@@ -330,7 +333,7 @@
     }
     function activeFilterText() {
       const bits = [];
-      bits.push(b.q ? `关键词「${b.q}」` : "关键词：未限制");
+      bits.push(b.q ? `关键词「${b.q}」${b.includeAbstract?"（含摘要）":""}` : "关键词：未限制");
       for (const [key,label] of Object.entries(advanced)) if (b[key]) bits.push(label + "「" + b[key] + "」");
       bits.push(b.category ? `分类 ${b.category}` : "分类：全部");
       if (b.genai_keywords) bits.push("主题：生成式 AI 关键词（E6 短语）");
@@ -360,7 +363,7 @@
           const kw = b.q && b.q.length >= 2 && b.q.length <= 80
             ? '<button type="button" class="btn small" id="br-watch-word">订阅此关键词</button>' : "";
           const cat = b.category ? '<button type="button" class="btn small" id="br-watch-cat">订阅此领域</button>' : "";
-          if (kw || cat) filtersEl.innerHTML += `<span class="lib-ops">${kw}${cat}<a href="#/library">管理订阅</a>仅保存所选单项条件</span>`;
+          if (kw || cat) filtersEl.innerHTML += `<span class="lib-ops">${kw}${cat}<a href="#/library">管理订阅</a>仅保存所选单项条件${PS.STATIC && kw?"，关键词订阅只匹配标题":""}</span>`;
         }
       }
     }
@@ -586,6 +589,7 @@
     function linkParamsFromState() {
       const p = {};
       if (b.q) p.q = b.q;
+      if (b.includeAbstract) p.include_abstract="1";
       for (const key of Object.keys(advanced)) if (b[key]) p[key] = b[key];
       if (b.category) p.category = b.category;
       if (b.date_from) p.date_from = b.date_from;
@@ -698,6 +702,7 @@
       }
       const params = new URLSearchParams();
       if (b.q) params.set("q", b.q);
+      if (b.includeAbstract) params.set("include_abstract","1");
       for (const key of Object.keys(advanced)) if (b[key]) params.set(key, b[key]);
       if (b.category) params.set("category", b.category);
       if (b.date_from) params.set("date_from", b.date_from);
@@ -717,6 +722,9 @@
       let data;
       try {
         const options = controller ? { signal: controller.signal } : {};
+        if (b.includeAbstract) options.onProgress=(n,total)=>{
+          if (isCurrent() && !lastFailed) summaryEl.textContent=`正在检索摘要 · ${n} / ${total} 个分块`;
+        };
         data = await PS.api(`/api/papers?${params.toString()}`, options);
       } catch (err) {
         if (!isCurrent()) return;
@@ -753,7 +761,8 @@
       if (!data.items.length) {
         renderEmptyBlock();
       } else {
-        resultsEl.innerHTML = data.items.map((r) => `
+        resultsEl.innerHTML = `<div class="bib-tools"><label class="check"><input type="checkbox" id="bib-all">全选本页</label>
+          <button type="button" class="btn small" id="bib-selected" disabled>下载选中引用（0）</button></div>` + data.items.map((r) => `
           <article class="card paper-card">
             <h2 class="paper-title"><a href="https://arxiv.org/abs/${encodeURIComponent(r.paper_id)}" target="_blank" rel="noopener noreferrer">${esc(r.title)}</a></h2>
             <div class="authors">${esc(firstAuthors(r.authors))}</div>
@@ -763,18 +772,39 @@
               <span class="muted">发布 ${esc(shortDate(r.published_at))} · 更新 ${esc(shortDate(r.updated_at))} · 版本 ${esc(r.version ?? "—")}</span>
             </div>
             <div class="actions">
+              <label class="check"><input type="checkbox" data-cite="${esc(r.paper_id)}" aria-label="选择引用 ${esc(r.paper_id)}">引用</label>
               <button type="button" class="btn small" data-detail="${esc(r.paper_id)}">详情</button>
               <a class="btn small" href="${esc(PS.router.buildHash("discovery",{detail:r.paper_id}))}">独立页面与相关论文</a>
               ${PS.ui.kindButtons(r.paper_id)}
             </div>
           </article>`).join("");
       }
+      const all=resultsEl.querySelector?.("#bib-all");
+      if (all) {
+        const boxes=[...resultsEl.querySelectorAll("[data-cite]")], download=resultsEl.querySelector("#bib-selected");
+        const ids=()=>boxes.filter(box=>box.checked).map(box=>box.dataset.cite);
+        function sync() {
+          const n=ids().length;
+          all.checked=n===boxes.length;
+          all.indeterminate=n>0 && n<boxes.length;
+          download.disabled=!n;
+          download.textContent=`下载选中引用（${n}）`;
+        }
+        all.onchange=()=>{ boxes.forEach(box=>box.checked=all.checked); sync(); };
+        boxes.forEach(box=>box.onchange=sync);
+        download.onclick=async()=>{
+          boxes.concat(all).forEach(box=>box.disabled=true);
+          await PS.ui.downloadBib(ids(),download);
+          boxes.concat(all).forEach(box=>box.disabled=false);
+          sync();
+        };
+      }
       pagerEl.innerHTML = `
         <button type="button" class="btn small" ${b.page <= 1 ? "disabled" : ""} data-page="${b.page - 1}">上一页</button>
         <span>第 ${b.page} / ${totalPages} 页 · 共 ${fmtNum(total)} 条</span>
         <button type="button" class="btn small" ${b.page >= totalPages ? "disabled" : ""} data-page="${b.page + 1}">下一页</button>`;
       resultsEl.querySelectorAll("[data-detail]").forEach((btn) => {
-        btn.addEventListener("click", () => PS.ui.openDetail(btn.dataset.detail, btn));
+        btn.addEventListener("click", () => PS.ui.openDetail(btn.dataset.detail, btn, ()=>loadPage(b.page,{keepNotice:true})));
       });
       if (canWrite) {
         PS.ui.bindKindButtons(resultsEl, async () => { await loadPage(b.page, { keepNotice: true }); });
@@ -849,6 +879,7 @@
       const before = membershipKey(b);
       const f = result.fields;
       b.q = f.q;
+      b.includeAbstract=!!(isStatic && b.q && document.getElementById("br-abstract")?.checked);
       for (const key of Object.keys(advanced)) {
         b[key] = f[key] || "";
         const input = document.getElementById("br-"+key);
@@ -877,6 +908,8 @@
       clearInvalidMarks();
       formIssues = [];
       const before = membershipKey(b);
+      b.includeAbstract=false;
+      const scan=document.getElementById("br-abstract"); if(scan) scan.checked=false;
       b.q = ""; b.category = ""; b.date_from = ""; b.date_to = ""; b.genai_keywords = false;
       for (const key of Object.keys(advanced)) {
         b[key] = "";

@@ -364,7 +364,7 @@
     const rows = q.field_completeness.map(r => {
       const missing = b - r.final.present;
       return `<tr class="${missing ? "gov-gap" : ""}"><th scope="row">${fieldNames[r.field]} <small>${esc(r.field)}</small></th>
-        ${cell(r.e2)}${cell(r.final)}<td class="num">${num(missing)}</td></tr>`;
+        ${cell(r.e2)}${cell(r.final)}<td class="num">${missing>0 ? `<button class="btn small" data-gap="${esc(r.field)}">${num(missing)} · 明细</button>` : num(missing)}</td></tr>`;
     });
     return `<section class="card"><div class="card-title-row"><div>
       <h2>字段完整率</h2><p class="card-sub">非空记录数 ÷ 本阶段输出条数。空值、空白文本和空列表均算缺失。</p></div>
@@ -375,6 +375,7 @@
         <th colspan="3" scope="colgroup">当前数据集 · ${num(b)} 篇</th></tr>
         <tr>${["非空","完整率","非空","完整率","缺失"].map(k=>`<th class="num" scope="col">${k}</th>`).join("")}</tr>
       </thead><tbody>${rows.join("")}</tbody></table></div>
+      <div id="gov-drill" class="gov-drill" hidden aria-live="polite"></div>
       <p id="gov-status" role="status">当前统计与 stats.json 对照　${PS.checkMark(q.stats_match)}</p></section>`;
   }
 
@@ -450,6 +451,33 @@
       const n = main.querySelectorAll(".gov-gap").length;
       status.innerHTML = filtered ? (n ? `当前有 ${n} 个字段存在缺失。` : "当前没有字段缺失。") : initial;
     };
+    // 只在点击后查缺失记录，核对总数再渲染，防止旧版忽略参数返回全库。
+    const drill=main.querySelector("#gov-drill");
+    let seq=0;
+    async function showMissing(field,page) {
+      const request=++seq;
+      const expected=q.final.record_count-q.final.field_completeness[field].present;
+      drill.hidden=false;
+      drill.textContent="正在核对缺失记录…";
+      try {
+        const params=new URLSearchParams({missing_field:field,page,page_size:10,sort:"published_desc"});
+        const data=await PS.api("/api/papers?"+params);
+        if(request!==seq || PS.router.stale(token)) return;
+        if (data.total!==expected) throw new Error("列表与字段报告数量不符，已停止展示。请检查快照版本。");
+        const pages=Math.ceil(data.total/10);
+        drill.innerHTML=`<div class="card-title-row"><h3>${esc(fieldNames[field])}缺失 · ${num(expected)} 篇</h3>
+          <button class="btn small" data-hide>收起明细</button></div>
+          <p class="card-sub">按发表日期倒序。${field==="version"?"版本号为可选字段，缺失不代表论文无效。":""}</p>
+          ${data.items.map(p=>`<div class="gap-row"><span>${esc(p.source||"来源未知")} · ${esc(p.paper_id||"无编号")}</span>
+            ${p.paper_id?`<a href="${esc(PS.router.buildHash("discovery",{detail:p.paper_id}))}">${esc(p.title||p.paper_id)}</a>`:esc(p.title||"标题缺失")}</div>`).join("")}
+          <div class="lib-ops"><button class="btn small" data-gap-page="${page-1}" ${page===1?"disabled":""}>上一页</button>
+          ${page} / ${pages}<button class="btn small" data-gap-page="${page+1}" ${page===pages?"disabled":""}>下一页</button></div>`;
+        drill.querySelector("[data-hide]").onclick=()=>{drill.hidden=true;};
+        drill.querySelectorAll("[data-gap-page]").forEach(btn=>btn.onclick=()=>showMissing(field,Number(btn.dataset.gapPage)));
+        drill.scrollIntoView({block:"start"});
+      } catch(err) { if(request===seq) drill.textContent=err.message; }
+    }
+    main.querySelectorAll("[data-gap]").forEach(btn=>btn.onclick=()=>showMissing(btn.dataset.gap,1));
     main.querySelector("#gov-download").onclick = () => {
       const link = document.createElement("a");
       link.href = URL.createObjectURL(new Blob([JSON.stringify(doc,null,2)], {type:"application/json"}));

@@ -43,7 +43,7 @@
   const DEFAULT_TOPICS = ["cs.LG", "cs.CL", "cs.AI", "cs.CV", "genai_keywords"];
   const PARAM_ORDER = {
     discovery: [
-      "q", "title", "author", "paper_id", "detail", "category", "date_from", "date_to", "groups", "group_mode", "sort", "page", "page_size",
+      "q", "include_abstract", "title", "author", "paper_id", "detail", "category", "date_from", "date_to", "groups", "group_mode", "sort", "page", "page_size",
       "genai_keywords", "from", "topic", "metric", "month", "expect", "partial", "adjusted",
       "origin_series", "origin_term", "origin_phrase", "scope", "cell", "return_cell", "matrix", "range", "snap", "run",
       "kw_scope", "kw_field", "term", "phrase", "threshold",
@@ -165,7 +165,7 @@
       if (!["10", "20", "50"].includes(value)) return { ok: false, code: "invalid_page_size", raw: value.slice(0, 40) };
       return { ok: true, value: value === "20" ? null : value };
     }
-    if (key === "genai_keywords") {
+    if (key === "genai_keywords" || key === "include_abstract") {
       if (value === "1") return { ok: true, value: "1" };
       if (value === "0") return { ok: false, skip: true };
       return { ok: false, code: "invalid_genai", raw: value.slice(0, 40) };
