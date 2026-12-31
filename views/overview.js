@@ -29,7 +29,7 @@
     const d = new Date(Date.UTC(pa[0], pa[1], 1)); // a 的月份 + 1
     return d.getUTCFullYear() === pb[0] && d.getUTCMonth() + 1 === pb[1];
   }
-  function findComparison(months, parsed, topicKey, partial) {
+  function findComparison(months, parsed, topicKey, partial, coverageVerified = false) {
     const valid = [];
     months.forEach((m, i) => {
       const all = cell(parsed, m, "all");
@@ -45,9 +45,9 @@
   }
   function monthShort(m) { return `${Number(m.slice(5, 7))} 月`; }
 
-  function insightHtml(pair, topicKey) {
+  function insightHtml(pair, topicKey, coverageVerified = false) {
     if (!pair) {
-      return `<span class="insight-icon" aria-hidden="true">${PS.icon("info", 16)}</span><span class="muted">最近两个相邻且非边界残月、具有可用分母的月份数据不足，已停用比较。</span>`;
+      return `<span class="insight-icon" aria-hidden="true">${PS.icon("info", 16)}</span><span class="muted">${coverageVerified ? "覆盖审计：无同时满足渠道完整覆盖、自然月完整与日期口径一致的相邻月份，已停用比较。" : "最近两个相邻且非边界残月、具有可用分母的月份数据不足，已停用比较。"}</span>`;
     }
     const a = pair.a;
     const b = pair.b;
@@ -300,6 +300,11 @@
       sources.push("E6 运行产物不可用");
     }
     sources.push(`数据快照生成时间：<code>${esc((meta && meta.generated_at) || (summary && summary.generated_at) || "—")}</code>${summary && summary.as_of ? ` · 数据处理截至 <code>${esc(summary.as_of)}</code>` : ""}`);
+    if (meta && meta.coverage && meta.coverage.verified) {
+      sources.push(`覆盖审计：${esc(meta.coverage.note || "已核验渠道覆盖、自然月完整与日期口径。")}${meta.coverage.date_caliber ? `（${esc(meta.coverage.date_caliber)}）` : ""}`);
+    } else {
+      sources.push("覆盖未核实：该快照未附覆盖审计清单，月份覆盖仅按首尾时间窗口判断。");
+    }
 
     return `<details class="fold caliber-fold" id="ov-caliber">
       <summary>统计口径与来源（分母定义 · 恒等式与文件核验 · 运行目录与文件路径）</summary>
@@ -348,7 +353,7 @@
         return {
           key: k, label: PS.topicLabel(k),
           kind: (PS.TOPIC_META[k] && PS.TOPIC_META[k].kind) || "category",
-          color: PS.topicColor(k), count,
+          color: PS.topicFill(k), count,
           share: count != null && e6Total ? count / e6Total : null,
         };
       })
@@ -360,7 +365,7 @@
     const multiTopic = parseCount(multiplicity.multi_topic_records);
     const parsed = parseSeries(e6 ? e6.monthly_trends : [], "month");
     const months = parsed.periods;
-    const partialInfo = computePartialPeriods(months, dist ? dist.data_window : null, "month");
+    const partialInfo = computePartialPeriods(months, dist ? dist.data_window : null, "month", (meta && meta.coverage) || null);
     const partial = partialInfo.partial;
     const multiYear = isMultiYear(months);
     const hasMonthlyRows = months.length > 0;
@@ -713,12 +718,18 @@
       ${PS.ui.pageHeader({
         eyebrow: "",
         title: "研究总览",
-        subtitle: "从样本洞察（主题数量与占比变化）追溯到原始统计",
-        chips: [PS.ui.snapshotChip(), sampleChip, e6 ? PS.ui.provenanceBadge(prov || { state: provState }) : ""],
-        actions: `<button type="button" class="btn" id="ov-csv"${csvDisabled}>${PS.icon("download", 16)} 导出月度数据</button>
-                  <a class="btn primary" href="#/discovery">进入论文探索 ${PS.icon("arrow", 16)}</a>`,
-        caliber: "",
+        subtitle: datasetCount == null ? "arXiv 定向采集样本" : `在 ${fmtNum(datasetCount)} 篇 arXiv 样本论文中检索标题、作者、分类或编号`,
+        actions: `<a class="btn" id="home-clusters" href="#/semantic?browse=clusters">${PS.icon("layers", 17)} 浏览主题簇</a>`,
       })}
+      <div id="home-radar"></div>
+      <div class="ov-tools">
+        <h2>样本与处理链路</h2>
+        <div class="chips">${PS.ui.snapshotChip()}${sampleChip || ""}${e6 ? PS.ui.provenanceBadge(prov || {state:provState}) : ""}</div>
+        <div class="page-actions">
+          <button type="button" class="btn" id="ov-csv"${csvDisabled}>${PS.icon("download", 16)} 导出月度数据</button>
+          <a class="btn" href="#/discovery">进入论文探索 ${PS.icon("arrow", 16)}</a>
+        </div>
+      </div>
       ${notes.length ? `<div class="notes-stack">${notes.join("")}</div>` : ""}
       <section class="card kpi-band${kpiCols}" aria-label="关键指标">${kpiCells.join("")}</section>
       <div class="home-grid">
@@ -749,6 +760,9 @@
       </div>`;
 
     /* ----- 事件与图表 ----- */
+    const radarHost = document.getElementById("home-radar");
+    if (PS.radar) PS.radar.mount(radarHost, summary?.radar, meta, rp);
+    else radarHost.innerHTML = `<p role="alert" class="note warn">热点雷达脚本未加载，请刷新页面重试。仍可<a href="#/discovery">检索论文</a>。</p>`;
     const csvBtn = document.getElementById("ov-csv");
     if (csvBtn) {
       csvBtn.addEventListener("click", () => {
@@ -774,12 +788,12 @@
       : "* 首尾月份均覆盖完整自然月";
 
     function legendHtml() {
-      const metaT = PS.TOPIC_META[selectedTopic] || { label: selectedTopic, color: PS.topicColor(selectedTopic) };
+      const metaT = PS.TOPIC_META[selectedTopic] || { label: selectedTopic };
       const items = [];
       if (metricMode === "count") {
-        items.push(`<span><i class="dot" style="background:${PS.PALETTE.allBar}"></i>全部论文（柱）</span>`);
+        items.push(`<span><i class="dot" style="background:var(--chart-bar)"></i>全部论文（柱）</span>`);
       }
-      items.push(`<span><i class="dot" style="background:${esc(metaT.color)}"></i>${esc(metaT.label)}${metricMode === "share" ? " · 当月占比" : "（折线）"}</span>`);
+      items.push(`<span><i class="dot" style="background:${esc(PS.topicFill(selectedTopic))}"></i>${esc(metaT.label)}${metricMode === "share" ? " · 当月占比" : "（折线）"}</span>`);
       items.push(`<em>${esc(legendNote)}</em>`);
       return items.join("");
     }
@@ -796,10 +810,10 @@
 
     function drawChart() {
       if (!chartEl || !selectedTopic) return;
-      const instance = PS.charts.chart("ov-monthly");
+      const instance = PS.charts.chart("ov-monthly", drawChart);
       if (!instance) return;
-      const tMeta = PS.TOPIC_META[selectedTopic] || { label: selectedTopic, color: PS.topicColor(selectedTopic) };
-      const color = tMeta.color;
+      const tMeta = PS.TOPIC_META[selectedTopic] || { label: selectedTopic };
+      const color = PS.topicColor(selectedTopic);
       const tv = topicVals(selectedTopic);
       const sv = shareVals(selectedTopic);
       const av = allVals();
@@ -826,7 +840,8 @@
         const yMax = niceMax([...av, ...tv], 10);
         const barData = av.map((v, i) => ({
           value: v,
-          itemStyle: { color: partial[months[i]] ? PS.PALETTE.allBarEdge : PS.PALETTE.allBar, borderRadius: [5, 5, 0, 0] },
+          itemStyle: { color: partial[months[i]] ? PS.PALETTE.allBarEdge : PS.PALETTE.allBar,
+            borderWidth: 1, borderColor: PS.PALETTE.edge, borderRadius: [5, 5, 0, 0] },
         }));
         opt.yAxis = PS.charts.valueAxis({
           min: 0, max: yMax,
@@ -834,9 +849,9 @@
         });
         opt.series = [
           { name: "全部论文", type: "bar", data: barData, barWidth: "52%", barMaxWidth: 64, z: 1,
-            label: { show: true, position: "top", fontSize: 11, color: "#42597c", formatter: (p) => (p.value == null ? "" : fmtNum(p.value)) } },
+            label: { show: true, position: "top", fontSize: 11, color: PS.PALETTE.text, formatter: (p) => (p.value == null ? "" : fmtNum(p.value)) } },
           { name: `${tMeta.label}（折线）`, type: "line", data: tv, connectNulls: false, symbol: "circle", symbolSize: 8,
-            itemStyle: { color: "#ffffff", borderColor: color, borderWidth: 2.5 }, lineStyle: { color, width: 2.6 }, z: 3 },
+            itemStyle: { color: PS.PALETTE.paper, borderColor: color, borderWidth: 2.5 }, lineStyle: { color, width: 2.6 }, z: 3 },
         ];
       } else {
         const yMax = Math.min(100, niceMax(sv, 10));
@@ -846,7 +861,7 @@
         });
         opt.series = [
           { name: `${tMeta.label} · 当月占比`, type: "line", data: sv, connectNulls: false, symbol: "circle", symbolSize: 8,
-            itemStyle: { color: "#ffffff", borderColor: color, borderWidth: 2.5 }, lineStyle: { color, width: 2.7 },
+            itemStyle: { color: PS.PALETTE.paper, borderColor: color, borderWidth: 2.5 }, lineStyle: { color, width: 2.7 },
             areaStyle: { color, opacity: 0.10 }, z: 3,
             label: { show: true, position: "top", color, fontSize: 11.5, formatter: (p) => (p.value == null ? "" : p.value.toFixed(1) + "%") } },
         ];
@@ -892,9 +907,9 @@
         box.innerHTML = `<span class="insight-icon" aria-hidden="true">${PS.icon("info", 16)}</span><span class="muted">暂无月度数据，无法比较。</span>`;
         return;
       }
-      const pair = findComparison(months, parsed, selectedTopic, partial);
+      const pair = findComparison(months, parsed, selectedTopic, partial, !!partialInfo.verified);
       box.className = "insight" + (pair ? "" : " neutral");
-      box.innerHTML = insightHtml(pair, selectedTopic);
+      box.innerHTML = insightHtml(pair, selectedTopic, !!partialInfo.verified);
     }
 
     function refreshTopicView() {

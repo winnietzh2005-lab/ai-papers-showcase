@@ -1,4 +1,4 @@
-/* 浏览器端个人文献库。仅在用户开启后保存论文编号、加入时间和订阅条件。
+/* 浏览器端个人文献库。仅在用户开启后保存论文编号、加入时间、订阅条件和主动保存的路线。
  * 公开站不请求个人 API。快照更新后，以规则各自的采集水位识别新提醒。 */
 (function () {
   "use strict";
@@ -6,7 +6,7 @@
   if (!PS.STATIC) return;
   const key = "paperscope.library.v1:" + location.pathname.replace(/index\.html$/, "");
   const kinds = ["read","favorites","subscriptions"];
-  const MAX_RULES = 20, MAX_SAVED = 5000, PAGE = 20;
+  const MAX_RULES = 20, MAX_SAVED = 5000, PAGE = 20, MAX_TRAILS = 20;
   const supported = () => PS.meta?.browser_features?.local_library === 1;
   const empty = () => ({version:1, read:[], favorites:[], subscriptions:[], rules:[]});
   const invalid = "本机文献库无法读取，请检查浏览器存储权限或清除本机文献库。";
@@ -17,6 +17,8 @@
     const d = JSON.parse(raw);
     if (d?.version!==1 || !kinds.every(k=>Array.isArray(d[k]) && d[k].length<=MAX_SAVED &&
         d[k].every(x=>typeof x.paper_id==="string" && Number.isFinite(Date.parse(x.created_at)))) ||
+        (d.trails !== undefined && (!Array.isArray(d.trails) || d.trails.length>MAX_TRAILS ||
+          !d.trails.every(t=>PS.reading.valid(t) && Object.keys(t).length===2))) ||
         !Array.isArray(d.rules) || d.rules.length>MAX_RULES ||
         !d.rules.every(r=>/^[0-9a-f-]{36}$/.test(r.id) && ["keyword","category"].includes(r.field)
           && typeof r.value==="string" && r.value.length>=2 && r.value.length<=80 && Number.isFinite(r.since))) {
@@ -25,6 +27,7 @@
     return d;
   }
   function refresh() {
+    if (PS.campus) return PS.campus.refresh();
     let d = null;
     problem = "";
     if (supported()) {
@@ -56,6 +59,7 @@
     refresh();
   }
   function toggle(kind, id) {
+    if (PS.campus) return PS.campus.change({op:kind,paper:id});
     if (!kinds.includes(kind) || !id) throw new Error("无效的文献操作。");
     save(d=>{
       const i=d[kind].findIndex(x=>x.paper_id===id);
@@ -73,7 +77,16 @@
     if (!Number.isFinite(t)) throw new Error("缺少采集水位，不能更新提醒。");
     return t;
   }
+  function ruleId() {
+    if (crypto.randomUUID) return crypto.randomUUID();
+    const b = crypto.getRandomValues(new Uint8Array(16));
+    b[6] = (b[6] & 15) | 64;
+    b[8] = (b[8] & 63) | 128;
+    const h = Array.from(b, n=>n.toString(16).padStart(2,"0")).join("");
+    return [h.slice(0,8),h.slice(8,12),h.slice(12,16),h.slice(16,20),h.slice(20)].join("-");
+  }
   function add(field, raw) {
+    if (PS.campus) return PS.campus.change({op:"add",field,value:raw});
     const value=raw.trim().replace(/\s+/gu," ");
     if(!["keyword","category"].includes(field) || value.length<2 || value.length>80 || !/[\p{L}\p{N}]/u.test(value))
       throw new Error("订阅条件应为 2 至 80 个字符，并含字母或数字。");
@@ -81,12 +94,13 @@
       const old=d.rules.find(x=>x.field===field && x.value.toLowerCase()===value.toLowerCase());
       if(old) return {created:false,rule:old};
       if(d.rules.length>=MAX_RULES) throw new Error("已达到订阅上限。");
-      const rule={id:crypto.randomUUID(),field,value,since:watermark()};
+      const rule={id:ruleId(),field,value,since:watermark()};
       d.rules.push(rule);
       return {created:true,rule};
     });
   }
   function update(id, ack) {
+    if (PS.campus) return PS.campus.change({op:ack?"ack":"cancel",id});
     save(d=>{
       const i=d.rules.findIndex(r=>r.id===id);
       if(i<0) throw new Error("订阅已变更，请刷新。");
@@ -140,9 +154,23 @@
     return {items:items.slice((page-1)*PAGE,page*PAGE),total:items.length,page,page_size:PAGE,
       totals,rules,categories,limit:MAX_RULES,recent_from:from,recent_to:to,snapshot:PS.meta.dataset.sha256};
   }
-  PS.localLibrary={active,supported,refresh,enable,clear,toggle,add,update,feed,error:()=>problem};
+  function saveTrail({snap,trail}, remove=false) {
+    if (PS.campus || !active() || !PS.reading.valid({snap,trail}) || (!remove && snap!==PS.meta.dataset.sha256))
+      throw Error("请检查本机文献库和路线快照。");
+    save(d=>{
+      const list = d.trails ||= [];
+      const i = list.findIndex(t=>t.snap===snap && t.trail===trail);
+      if (remove) {
+        if (i>=0) list.splice(i,1);
+      } else if (i<0) {
+        if (list.length>=MAX_TRAILS) throw Error("本机最多保存 "+MAX_TRAILS+" 条路线，请先移除一条。");
+        list.unshift({snap,trail});
+      }
+    });
+  }
+  PS.localLibrary={active,supported,refresh,enable,clear,toggle,add,update,feed,saveTrail,error:()=>problem};
   window.addEventListener("storage",e=>{
-    if ((e.key===key || e.key===null) && supported()) {
+    if (!PS.campus && (e.key===key || e.key===null) && supported()) {
       refresh();
       PS.ui.closeDialog();
       PS.router.refresh();

@@ -1,5 +1,5 @@
 /* PaperScope · hash 路由与路由参数白名单（Phase 2A）。
- * 9 条路由：#/overview #/discovery #/semantic #/analytics #/reports #/library #/governance #/pipeline #/experiments
+ * 10 条路由：#/overview #/discovery #/semantic #/analytics #/hypothesis #/reports #/library #/governance #/pipeline #/experiments
  * 5 个旧别名（#overview #browse #analysis #library #experiments）用 history.replaceState 归一化；
  * 浏览器前进/后退/刷新/直接改 hash 均通过 hashchange 触发，每次跳转只渲染一次。
  * viewToken 防止快速切换时旧请求覆盖新视图。
@@ -9,7 +9,7 @@
  * - discovery 来源上下文（研究总览联动）：from=overview、topic、metric、month、expect、partial、
  *   adjusted（仅用于「返回分析」恢复主题/指标/位置与展示差异；不参与 API 筛选）；
  * - overview：topic、metric、month、from=discovery；
- * - 其余路由不接受参数；未知/非法参数被丢弃并在 issues 中记录（视图可见提示）。
+ * - hypothesis：实验条件整体校验，不允许只恢复一部分条件。
  * - 只接受白名单参数；演示身份、密钥、本地路径等不会写入链接。
  */
 (function () {
@@ -22,6 +22,7 @@
     { name: "discovery", en: "Discovery", zh: "论文探索", group: "workspace", icon: "search" },
     { name: "semantic", en: "AI Assistant", zh: "AI 研读", group: "workspace", icon: "semantic" },
     { name: "analytics", en: "Analytics", zh: "科研分析", group: "workspace", icon: "graph" },
+    { name: "hypothesis", en: "Hypothesis Lab", zh: "假设实验室", group: "workspace", icon: "layers" },
     { name: "reports", en: "Reports", zh: "科研周报", group: "workspace", icon: "doc" },
     { name: "library", en: "My Library", zh: "我的文献", group: "workspace", icon: "book" },
     { name: "governance", en: "Governance", zh: "数据治理", group: "methods", icon: "db" },
@@ -46,13 +47,14 @@
       "q", "include_abstract", "title", "author", "paper_id", "detail", "category", "date_from", "date_to", "groups", "group_mode", "sort", "page", "page_size",
       "genai_keywords", "from", "topic", "metric", "month", "expect", "partial", "adjusted",
       "origin_series", "origin_term", "origin_phrase", "scope", "cell", "return_cell", "matrix", "range", "snap", "run",
-      "kw_scope", "kw_field", "term", "phrase", "threshold",
+      "kw_scope", "kw_field", "term", "phrase", "threshold", "radar", "trail",
     ],
-    overview: ["topic", "metric", "month", "from"],
+    overview: ["topic", "metric", "month", "from", "radar"],
+    hypothesis: ["v","snap","month","mode","scope","first","second","tab","subset","rule","page","direction"],
     experiments: ["exp", "run"],
     pipeline: ["stage", "status", "run"],
-    semantic: ["q", "paper_id", "cluster", "page"],
-    reports: ["week"],
+    semantic: ["q", "paper_id", "cluster", "page", "browse"],
+    reports: ["week","until","groups","snap"],
     analytics: ["topic", "range", "matrix", "cell", "from", "view", "kw_scope", "kw_field", "threshold", "term", "phrase",
       "neighbor", "month", "snap", "run", "pair_sort"],
   };
@@ -65,7 +67,7 @@
     "q", "category", "date_from", "date_to", "genai_keywords", "groups", "group_mode",
     "kw_field", "term", "phrase", "title", "author", "paper_id",
   ];
-  const KW_VIEWS = ["cross", "keywords", "stats"];
+  const KW_VIEWS = ["cross", "keywords", "stats", "time"];
   const KW_THRESHOLDS = ["10", "20", "50"];
 
   function topicKeys() {
@@ -119,6 +121,13 @@
   function validateParam(routeName, key, rawValue) {
     const value = String(rawValue == null ? "" : rawValue).trim();
     if (!value) return { ok: false, skip: true };
+    if (key === "radar") {
+      return ["rising", "falling", "new", "example"].includes(value)
+        ? {ok:true, value} : {ok:false, code:"invalid_radar"};
+    }
+    if (routeName === "semantic" && key === "browse") {
+      return value === "clusters" ? {ok:true, value} : {ok:false, code:"invalid_cluster"};
+    }
     if (routeName === "reports" && key === "week") {
       return validDate(value) && new Date(value+"T00:00:00Z").getUTCDay()===1
         ? {ok:true,value} : {ok:false,code:"invalid_week"};
@@ -137,7 +146,7 @@
       return valid ? {ok: true, value} : {ok: false, code: "invalid_experiment", raw: value.slice(0, 40)};
     }
     if (key === "paper_id" || key === "detail") {
-      return /^[A-Za-z0-9][A-Za-z0-9.-]{0,99}$/.test(value)
+      return /^[A-Za-z0-9][A-Za-z0-9.-]{0,99}$/.test(value) || /^[A-Za-z][A-Za-z0-9.-]{0,90}\/\d{7}$/.test(value)
         ? {ok:true, value} : {ok:false, code:"invalid_paper_id", raw:value.slice(0,40)};
     }
     if (key === "q" || key === "author" || key === "title") {
@@ -290,6 +299,40 @@
       pairs = [...new URLSearchParams(rawQuery).entries()];
     } catch (_) {
       pairs = [];
+    }
+    if (routeName === "reports" && rawQuery) {
+      const p=Object.fromEntries(pairs);
+      const monday = s=>validDate(s) && new Date(s+"T00:00:00Z").getUTCDay()===1;
+      if (pairs.length===1 && monday(p.week)) return {params:p,issues};
+      const groups = parseGroupList(p.groups);
+      if (pairs.length===order.length && order.every(k=>Object.hasOwn(p,k)) &&
+          monday(p.week) && monday(p.until) && p.week<=p.until && /^[a-f0-9]{64}$/.test(p.snap) &&
+          groups && groups.length===p.groups.split(",").length)
+        return {params:{...p,groups:groups.join(",")},issues};
+      return {params:{week:"invalid"},issues:[{code:"invalid_week"}]};
+    }
+    if (routeName === "discovery" && pairs.some(([key])=>key==="trail")) {
+      const p = Object.fromEntries(pairs);
+      if (pairs.length !== 2 || !PS.reading.valid(p))
+        return {params:{trail:"invalid"}, issues:[{code:"invalid_trail"}]};
+      return {params:p, issues};
+    }
+    if (routeName === "hypothesis" && rawQuery) {
+      // 拒绝缺项、重复项与未知参数。保留固定错误标记，刷新也不能把坏链接当作默认实验。
+      const p = Object.fromEntries(pairs);
+      const keys = Object.hasOwn(p,"direction") ? order : order.filter(k=>k!=="direction");
+      if (pairs.length !== keys.length || !keys.every(k=>Object.hasOwn(p,k)) ||
+          (Object.hasOwn(p,"direction") && !["higher","lower"].includes(p.direction)) ||
+          p.v !== "1" || !/^[a-f0-9]{64}$/.test(p.snap) || !validMonth(p.month) ||
+          !["token","field"].includes(p.mode) || !["all","cs.AI","cs.LG","cs.CV","cs.CL"].includes(p.scope) ||
+          ![p.first,p.second].every(t=>PS.keywordChange?.normalizeTerm(t)===t) || p.first===p.second ||
+          !["both","base","all","hits","den","counter"].includes(p.tab) ||
+          !["changes","added","removed","common"].includes(p.subset) ||
+          (!["both","base"].includes(p.tab) && p.subset!=="changes") ||
+          !["0","1"].includes(p.rule) || !/^[1-9]\d{0,5}$/.test(p.page)) {
+        return {params:{v:"invalid"},issues:[{code:"invalid_lab"}]};
+      }
+      return {params:p,issues};
     }
     for (const [key, rawValue] of pairs) {
       if (!order.includes(key)) {
@@ -506,7 +549,7 @@
       case "incomplete_linkage":
         return "链接中的来源信息不完整（需 from 与合法 topic / 主题交叉 scope、cell、month / 关键词变化 month、kw_scope、kw_field 及 term、phrase、origin_term 或 origin_phrase），已忽略来源参数；「返回分析」将回到研究总览默认视图。";
       case "invalid_view":
-        return `参数 view${raw} 无效（仅支持 cross / keywords / stats），已显示主题交叉视图。`;
+        return `参数 view${raw} 无效（仅支持 cross / keywords / stats / time），已显示主题交叉视图。`;
       case "invalid_kw_scope":
         return `参数 kw_scope${raw} 不是合法范围（all / 四个分类 / genai_keywords），已忽略。`;
       case "invalid_kw_field":
@@ -743,6 +786,10 @@
     try {
       if (options.replace) history.replaceState(null, "", target);
       else history.pushState(null, "", target);
+      if (parsed.routeName === "hypothesis") {
+        router.current = parsed;
+        router.currentLocation = target;
+      }
     } catch (_) { /* 非浏览器环境或安全限制：仅保留内存状态 */ }
     return target;
   }
@@ -756,7 +803,7 @@
   PS.GROUPS = GROUPS;
   PS.ALIASES = ALIASES;
   PS.VIEW_LABELS = {
-    overview: "研究总览", discovery: "论文探索", analytics: "科研分析", reports: "科研周报", library: "我的文献",
+    overview: "研究总览", discovery: "论文探索", analytics: "科研分析", hypothesis: "假设实验室", reports: "科研周报", library: "我的文献",
     governance: "数据治理", pipeline: "运行台账", experiments: "实验中心", semantic: "AI 研读",
   };
   PS.router = {

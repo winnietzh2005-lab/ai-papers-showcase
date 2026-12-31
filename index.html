@@ -6,6 +6,8 @@
   <meta name="robots" content="noindex,nofollow">
   <title>PaperScope · AI 学术论文追踪与科研数据分析平台</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%231d4ed8'/%3E%3Cpath d='M6 11l10-5 10 5-10 5z' fill='white'/%3E%3Cpath d='M6 16l10 5 10-5' fill='none' stroke='%23c7d7fe' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <template id="chart-module"><script src="./vendor/echarts.min.js"></script></template>
+  <script src="./theme.js"></script>
   <link rel="stylesheet" href="./style.css">
   <script>window.AI_PAPERS_STATIC = true;</script>
 </head>
@@ -41,6 +43,17 @@
         <span class="sep" aria-hidden="true">/</span>
         <b id="crumb-page">Overview 研究总览</b>
       </div>
+      <label class="theme-control">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+          <circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18Z" fill="currentColor"/>
+        </svg>
+        <span class="sr-only">界面主题</span>
+        <select id="theme-select" autocomplete="off">
+          <option value="system">跟随系统</option>
+          <option value="light">浅色</option>
+          <option value="dark">深色</option>
+        </select>
+      </label>
       <div class="topbar-right">
         <span id="mode-chip" class="mode-chip"></span>
         <div class="identity" id="identity" hidden>
@@ -70,7 +83,6 @@
 
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-  <template id="chart-module"><script src="./vendor/echarts.min.js"></script></template>
   <script src="./format.js"></script>
   <script src="./keyword_change.js"></script>
   <script src="./api.js"></script>
@@ -78,16 +90,26 @@
   <script src="./charts.js"></script>
   <script src="./ui.js"></script>
   <script src="./router.js"></script>
+  <script src="./reading.js"></script>
   <script src="./topic_cross.js"></script>
+  <script src="./time_machine.js"></script>
+  <script src="./river.js"></script>
+  <script src="./neighbors.js"></script>
+  <script src="./views/radar.js"></script>
   <script src="./views/overview.js"></script>
   <script src="./views/discovery.js"></script>
   <script src="./views/semantic.js"></script>
   <script src="./views/cooccurrence.js"></script>
   <script src="./views/analytics.js"></script>
+  <script src="./views/hypothesis.js"></script>
+  <script src="./hypothesis_stats.js"></script>
+  <script src="./hypothesis_demo.js"></script>
+  <script src="./briefing.js"></script>
   <script src="./views/reports.js"></script>
   <script src="./views/library.js"></script>
   <script src="./views/governance.js"></script>
   <script src="./views/pipeline.js"></script>
+  <script src="./security_lab.js"></script>
   <script src="./views/experiments.js"></script>
   <script src="./app.js"></script>
 </body>

@@ -143,7 +143,12 @@
     } catch (err) {
       applyMeta(PS.meta);
       const main = document.getElementById("main");
-      if (main) main.innerHTML = PS.router.errorView(err);
+      if (main) {
+        main.innerHTML = PS.router.errorView(err)
+          + '<p>无法读取站点快照。请检查网络或离线站点服务是否已启动，再重新加载。</p>'
+          + '<button class="btn" id="retry-boot">重新加载站点</button>';
+        main.querySelector("#retry-boot").onclick = () => location.reload();
+      }
       return;
     }
     applyMeta(meta);

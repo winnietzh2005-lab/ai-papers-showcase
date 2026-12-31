@@ -271,11 +271,11 @@
           : `取消订阅「${rule.value}」？单篇订阅、收藏和阅读状态保持不变。`)) return;
         change(async()=>{
           if (d.ack) {
-            if (local) local.update(id,true);
+            if (local) await local.update(id,true);
             else await PS.api(`${watchApi}/${id}/ack?snapshot=${encodeURIComponent(data.snapshot)}`,{method:"POST"});
             return "提醒已确认";
           }
-          if (local) local.update(id,false);
+          if (local) await local.update(id,false);
           else await PS.api(`${watchApi}/${id}`,{method:"DELETE"});
           if (selected===id) selected="";
           page=1;
@@ -310,6 +310,12 @@
         main.innerHTML=staticLibraryHtml(meta,bundle);
         return;
       }
+      if (PS.campus) {
+        await PS.campus.library(main, token);
+        if (!PS.router.stale(token) && local.active())
+          await mountWatchlist(main.querySelector("#lib-work"),token,true);
+        return;
+      }
       local.refresh();
       const active=local.active();
       main.innerHTML=PS.ui.pageHeader({
@@ -321,7 +327,7 @@
         <p class="card-sub">可收藏、标记已读、订阅单篇或跟踪标题或摘要关键词与领域。记录仅存在当前浏览器，未加密，不跨设备同步。请勿填写敏感信息。非常用关键词首次匹配需加载全部摘要。</p></div>
         ${active || local.error()?'<button class="btn small" id="lib-clear">清除本机文献库</button>':'<button class="btn primary" id="lib-enable">开启本机文献库</button>'}
         <details class="fold" id="lib-static-details"><summary>存储与提醒说明</summary>
-          <p>浏览器使用 localStorage 保存论文编号、添加时间、订阅条件和采集水位。同源页面可以读取，清理站点数据会删除记录。此站不向服务器提交个人记录。请勿在公用电脑上保留个人资料。</p>
+          <p>浏览器使用 localStorage 保存论文编号、添加时间、订阅条件和采集水位。手动保存的阅读路线仅含编号顺序和快照摘要。同源页面可以读取，清理站点数据会删除记录。此站不向服务器提交个人记录。请勿在公用电脑上保留个人资料。</p>
           <p>在同一浏览器和站点重新打开更新后的快照，晚于订阅或上次确认水位采集的匹配论文会进入“新提醒”，其中可能有旧文更新。要查看当前快照最近七天的论文，请点“最近发表”。</p>
         </details><div id="lib-error" role="alert" ${local.error()?"":"hidden"} class="note danger">${esc(local.error())}</div>
         </section>${active?'<div id="lib-work"><p class="spin">正在匹配订阅…</p></div>':""}`;
@@ -329,13 +335,27 @@
         const id=event.target.id;
         try {
           if (id==="lib-enable") local.enable();
-          else if (id==="lib-clear" && confirm("清除当前浏览器的全部订阅、收藏和阅读记录？此操作无法撤销。")) local.clear();
+          else if (id==="lib-clear" && confirm("清除当前浏览器的全部订阅、收藏、阅读记录和路线？此操作无法撤销。")) local.clear();
           else return;
           PS.router.refresh();
         } catch (err) {
           const box=main.querySelector("#lib-error"); box.hidden=false; box.textContent=err.message;
         }
       };
+      const trails = PS.state.userState.trails || [];
+      if (active && trails.length) {
+        const work = main.querySelector("#lib-work");
+        work.insertAdjacentHTML("beforebegin", `<section class="card saved-trails"><h2>本机阅读路线</h2>
+          ${trails.map(({snap,trail},i)=>`<div>
+            ${snap===meta.dataset.sha256 ? `<a href="${esc(PS.router.buildHash("discovery",{snap,trail}))}">继续阅读 · ${trail.split(",").length} 篇</a>` : "其他快照，无法恢复"}
+            <span>${esc(trail.split(",").join(" → "))}</span>
+            <button class="btn small" data-forget="${i}">移除路线</button></div>`).join("")}</section>`);
+        main.querySelectorAll("[data-forget]").forEach(btn=>btn.onclick=()=>{
+          if (!confirm("从本机文献库移除这条路线？")) return;
+          try { local.saveTrail(trails[btn.dataset.forget],true); PS.router.refresh(); }
+          catch (err) { PS.toast(err.message,"err"); }
+        });
+      }
       if (active) await mountWatchlist(main.querySelector("#lib-work"),token,true);
       return;
     }

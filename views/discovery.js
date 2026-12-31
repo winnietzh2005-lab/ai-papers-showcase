@@ -35,7 +35,7 @@
     }
     if (PS.router.stale(token)) return;
     main.innerHTML = `<article class="card paper-full">
-      <div class="actions">${back}<a class="btn small" href="https://arxiv.org/abs/${encodeURIComponent(id)}" target="_blank" rel="noopener noreferrer">arXiv 原文 ↗</a>
+      <div class="actions">${back}${PS.reading.start(id)}<a class="btn small" href="https://arxiv.org/abs/${encodeURIComponent(id).replace("%2F","/")}" target="_blank" rel="noopener noreferrer">arXiv 原文 ↗</a>
         <button class="btn small" id="paper-tools">查看详情与 BibTeX</button></div>
       <h1>${esc(paper.title)}</h1>
       <p class="muted">${esc((paper.authors || []).join(", ") || "作者未知")}</p>
@@ -47,6 +47,7 @@
       <p class="muted">至少两个标题词元相同，或至少一个标题词元和一个分类相同。依次按共同词元数、共同分类数、发布时间降序，展示前五篇。</p>
       <div id="paper-related" aria-live="polite">正在比对标题与分类…</div></article>`;
     main.querySelector("#paper-tools").onclick = e => PS.ui.openDetail(id, e.currentTarget);
+    PS.reading.bind(main);
     PS.semantic.bindSummary(main.querySelector(".ai-reading"), paper);
     const box = main.querySelector("#paper-related");
     try {
@@ -65,6 +66,8 @@
     const meta = await PS.loadMeta();
     const route = PS.router.currentRoute ? PS.router.currentRoute() : { params: {}, issues: [] };
     const rp = (route && route.params) || {};
+    if (PS.router.stale(token)) return;
+    if (rp.trail) return PS.reading.render(main, token, rp);
     if (rp.detail) return renderPaper(main, token, rp.detail);
     const routeIssues = (route && Array.isArray(route.issues)) ? route.issues : [];
     const b = PS.state.browse;
@@ -157,7 +160,8 @@
         run: rp.run || null,
       };
     }
-    const backHref = linkCtx
+    const fromRadar = linkCtx?.from === "keywords" && rp.radar;
+    const backHref = fromRadar ? PS.router.buildHash("overview", {radar:rp.radar}) : linkCtx
       ? (linkCtx.from === "analytics" || linkCtx.from === "keywords"
         ? PS.router.buildHash("analytics", PS.linkage.analyticsReturnParams(linkCtx))
         : PS.router.buildHash("overview", PS.linkage.overviewReturnParams(linkCtx)))
@@ -181,7 +185,9 @@
     const topicCrossSupported = caps.topic_cross === true;
     const keywordSupported = caps.keyword_change === true;
     let capHint;
-    if (isStatic) {
+    if (PS.campus) {
+      capHint = canWrite ? "收藏、订阅和科研笔记保存在当前账号中。" : "登录后可收藏、订阅并在论文详情中记录科研笔记。";
+    } else if (isStatic) {
       capHint = PS.localLibrary?.supported() ? (canWrite ? "本机文献库已开启。收藏、已读和订阅仅保存在本浏览器。" : "开启本机文献库后可收藏、标记已读和订阅。")
         : "静态只读快照：不提供订阅 / 已读 / 收藏写入，也不请求用户态接口。";
     } else if (canWrite) {
@@ -275,7 +281,7 @@
       <div class="result-head" id="br-head">
         <div class="result-head-main">
           <div class="result-summary" id="br-summary" aria-live="polite">加载中…</div>
-          <a class="btn small result-back" id="br-back" href="${esc(backHref)}">返回分析</a>
+          <a class="btn small result-back" id="br-back" href="${esc(backHref)}">${fromRadar ? "返回研究总览" : "返回分析"}</a>
         </div>
         <div class="result-filters" id="br-filters"><span class="filter-text">已生效筛选：</span></div>
         <div class="result-context" id="br-context" aria-live="polite"></div>
@@ -389,6 +395,10 @@
       const p = new URLSearchParams();
       if (linkCtx.kwScope) p.set("scope", linkCtx.kwScope);
       if (linkCtx.kwField) p.set("field", linkCtx.kwField);
+      if (fromRadar) {
+        if (linkCtx.range) p.set("range", linkCtx.range);
+        p.set("threshold", String(linkCtx.threshold));
+      }
       if (linkCtx.term) p.set("term", linkCtx.term);
       else if (linkCtx.phrase) p.set("phrase", linkCtx.phrase);
       const qs = p.toString();
@@ -472,6 +482,7 @@
     }
     function sourceNameOf(ctx) {
       // 文案：来自研究总览图表：…（overview）；来自主题交叉分析：…（analytics）；来自关键词变化分析：…（keywords）
+      if (fromRadar) return rp.radar === "example" ? "首页示例" : "科研热点雷达";
       if (ctx.from === "keywords") return "关键词变化分析";
       return ctx.from === "analytics" ? "主题交叉分析" : "研究总览图表";
     }
@@ -611,6 +622,7 @@
           if (linkCtx.metric === "share") p.metric = "share";
           if (linkCtx.originSeries) p.origin_series = linkCtx.originSeries;
         } else if (linkCtx.from === "keywords") {
+          if (fromRadar) p.radar = rp.radar;
           if (linkCtx.kwScope) p.kw_scope = linkCtx.kwScope;
           if (linkCtx.kwField) p.kw_field = linkCtx.kwField;
           if (linkCtx.range) p.range = linkCtx.range;
@@ -765,7 +777,7 @@
           <button type="button" class="btn small" id="bib-selected" disabled>下载选中引用（0）</button>
           <button type="button" class="btn small" id="bib-results">下载全部命中 · ${fmtNum(total)} 篇 .bib</button></div>` + data.items.map((r) => `
           <article class="card paper-card">
-            <h2 class="paper-title"><a href="https://arxiv.org/abs/${encodeURIComponent(r.paper_id)}" target="_blank" rel="noopener noreferrer">${esc(r.title)}</a></h2>
+            <h2 class="paper-title"><a href="https://arxiv.org/abs/${encodeURIComponent(r.paper_id).replace("%2F","/")}" target="_blank" rel="noopener noreferrer">${esc(r.title)}</a></h2>
             <div class="authors">${esc(firstAuthors(r.authors))}</div>
             <div class="meta-row">
               <span class="badge blue">${esc(r.paper_id)}</span>
@@ -776,10 +788,14 @@
               <label class="check"><input type="checkbox" data-cite="${esc(r.paper_id)}" aria-label="选择引用 ${esc(r.paper_id)}">引用</label>
               <button type="button" class="btn small" data-detail="${esc(r.paper_id)}">详情</button>
               <a class="btn small" href="${esc(PS.router.buildHash("discovery",{detail:r.paper_id}))}">独立页面与相关论文</a>
+              ${PS.reading?.start(r.paper_id) || ""}
+              ${PS.neighbors?.actions(r.paper_id) || ""}
               ${PS.ui.kindButtons(r.paper_id)}
             </div>
           </article>`).join("");
       }
+      PS.neighbors?.bind(resultsEl);
+      PS.reading?.bind(resultsEl);
       const all=resultsEl.querySelector?.("#bib-all");
       if (all) {
         const boxes=[...resultsEl.querySelectorAll("[data-cite]")], download=resultsEl.querySelector("#bib-selected");

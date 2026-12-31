@@ -107,7 +107,7 @@
     setTimeout(()=>URL.revokeObjectURL(a.href),30000);
   }
 
-  async function downloadBib(ids, button) {
+  async function downloadBib(ids, button, onError = message => toast(message,"err")) {
     if (!ids.length || button.disabled) return;
     button.disabled=true;
     const label=button.textContent;
@@ -116,11 +116,13 @@
       for(const id of new Set(ids)) {
         button.textContent=`引用 ${rows.length+1} / ${ids.length}`;
         const bib=await PS.api("/api/papers/"+encodeURIComponent(id)+"/bibtex");
-        if(typeof bib!=="string" || !bib.trim().startsWith("@")) throw new Error("引用内容无效");
+        if(typeof bib!=="string" || !bib.trim().startsWith(`@misc{${id},`) ||
+          bib.match(/^@/gm)?.length !== 1 ||
+          bib.match(/^\s*eprint\s*=\s*\{([^}]+)\}/m)?.[1] !== id) throw new Error("引用内容或论文编号无效");
         rows.push(bib.trim());
       }
       saveBib(rows.join("\n\n")+"\n",ids.length===1 ? ids[0] : rows.length+"-papers");
-    } catch (err) { toast("未生成文件："+err.message,"err"); }
+    } catch (err) { onError("未生成文件："+err.message); }
     finally { button.disabled=false; button.textContent=label; }
   }
 
@@ -199,11 +201,12 @@
           <div><dt>校验状态</dt><dd>${esc(record.validation_status ?? "—")}</dd></div>
         </dl>
         <p class="modal-authors"><strong>作者：</strong>${esc((record.authors || []).join(", ") || "—")}</p>
+        <a class="btn small" href="${esc(PS.router.buildHash("semantic",{paper_id:record.paper_id}))}">找相似论文</a>
         <div class="ai-reading"></div>
         <h3 class="abstract-title">摘要</h3>
         <div class="abstract">${esc(record.abstract || "（无摘要）")}</div>
         <div class="modal-actions">
-          <a class="btn small" target="_blank" rel="noopener noreferrer" href="https://arxiv.org/abs/${encodeURIComponent(record.paper_id)}">arXiv 页面 ↗</a>
+          <a class="btn small" target="_blank" rel="noopener noreferrer" href="https://arxiv.org/abs/${encodeURIComponent(record.paper_id).replace("%2F","/")}">arXiv 页面 ↗</a>
           ${kindButtons(record.paper_id)}
           <button type="button" class="btn small" id="bibtex-btn">显示 BibTeX</button>
           <button type="button" class="btn small" id="bib-download">下载 .bib</button>
@@ -216,6 +219,7 @@
     };
     document.addEventListener("keydown", onKeydown, true);
     mask.addEventListener("click", (event) => { if (event.target === mask) closeDialog(); });
+    PS.campus?.attachNotes(mask, record);
     PS.semantic.bindSummary(mask.querySelector(".ai-reading"), record);
     mask.querySelector("#close-modal").addEventListener("click", closeDialog);
     mask.querySelectorAll("[data-kind][data-paper]").forEach((btn) => {
@@ -300,10 +304,43 @@
     if (restoreFocus && toggle && window.innerWidth < 960) toggle.focus();
   }
 
+  // 两种历史回放只按用户选择切换，不模拟实时进度。异步结果仅写入当前项。
+  function replay(root, labels, render, initial = 0) {
+    const controls = root.querySelector(".replay-controls");
+    const output = root.querySelector(".replay-output");
+    controls.innerHTML = `<select aria-label="选择回放记录">${labels.map((text,i)=>`<option value="${i}">${esc(text)}</option>`).join("")}</select>
+      <button class="btn small" type="button">上一项</button>
+      <button class="btn small" type="button">下一项</button>`;
+    const [prev,next] = controls.querySelectorAll("button");
+    const select = controls.querySelector("select");
+    let sequence = 0;
+    async function show(index) {
+      const ticket = ++sequence;
+      select.selectedIndex = index;
+      prev.disabled = index === 0;
+      next.disabled = index === labels.length-1;
+      if (ticket>1 && (prev.disabled || next.disabled || output.contains(document.activeElement)))
+        select.focus({preventScroll:true});
+      output.textContent = "正在读取历史记录…";
+      try {
+        const html = await render(index);
+        if (ticket === sequence && root.isConnected) output.innerHTML = html;
+      } catch (err) {
+        if (ticket !== sequence || !root.isConnected) return;
+        output.innerHTML = `<p role="alert">无法核对此项历史记录。${esc(err.message)}</p><button class="btn small">重试</button>`;
+        output.querySelector("button").onclick = () => show(index);
+      }
+    }
+    select.onchange = () => show(select.selectedIndex);
+    prev.onclick = () => show(select.selectedIndex-1);
+    next.onclick = () => show(select.selectedIndex+1);
+    show(initial);
+  }
+
   PS.icon = icon;
   PS.toast = toast;
   PS.ui = {
-    icon, chip, modeChip, snapshotChip, provenanceBadge, pageHeader,
+    icon, chip, modeChip, snapshotChip, provenanceBadge, pageHeader, replay,
     kindButtons, bindKindButtons, openDetail, closeDialog, downloadBib, saveBib,
     openDrawer, closeDrawer,
     isDrawerOpen: () => drawer.open,

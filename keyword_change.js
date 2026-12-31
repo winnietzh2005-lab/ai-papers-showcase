@@ -232,7 +232,9 @@
     } else if (periods.single_month) {
       single = true;
       if (rangeValue && rangeValue !== periods.single_month) {
-        throw queryError(`当前连续有效月不足，仅支持单月统计：${periods.single_month}。`);
+        throw queryError(periods.verified
+          ? `无满足覆盖与日期口径条件的相邻月份，仅支持单月统计：${periods.single_month}。`
+          : `当前连续有效月不足，仅支持单月统计：${periods.single_month}。`);
       }
       rangeValue = periods.single_month; curr = rangeValue;
     } else {
@@ -331,6 +333,41 @@
       falling: (board.falling || []).slice(0, query.limit).map(toRow),
     });
   }
+  // 在同一查询内按自然月扫描。只有审计通过且相邻月对获准才能延长窗口。
+  // 至少三个月才展示多月变化，避免重复两月榜。时间和空间均为 O(月数)。
+  function evolution(periods, series, scope) {
+    const months = periods?.months;
+    const invalid = { rows: [], windows: [], error: "月份与命中序列不一致，请重新加载快照。" };
+    if (!Array.isArray(months) || !months.length || !Array.isArray(series)
+        || series.length !== months.length) return invalid;
+    const pairs = new Set((periods.pairs || []).map(p => p.prev + ".." + p.curr));
+    const rows = [], windows = [];
+    let run = [], last = -1;
+    for (const [i, m] of months.entries()) {
+      const x = series[i];
+      if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(m?.month) || x?.month !== m.month) return invalid;
+      const index = Number(m.month.slice(0, 4)) * 12 + Number(m.month.slice(5));
+      if (index <= last) return invalid;
+      const den = x.denominator;
+      const valid = !x.missing && Number.isSafeInteger(den) && den > 0 && den === m.totals?.[scope]
+        && Number.isSafeInteger(x.df) && x.df >= 0 && x.df <= den;
+      const eligible = valid && periods.verified === true && m.state === "complete"
+        && m.included === true && m.partial === false && x.partial === false;
+      const gap = i > 0 && index !== last + 1;
+      if (!eligible || gap || !pairs.has(rows.at(-1)?.month + ".." + m.month)) run = [];
+      const reason = !valid ? (den === 0 ? "分母为零" : "计数或分母未核实")
+        : !periods.verified ? "覆盖未核实" : m.coverage || (eligible ? "覆盖完整" : "覆盖未通过");
+      const row = { month: m.month, df: valid ? x.df : null, den,
+        rate: valid ? 1000 * x.df / den : null, reason, gap, eligible };
+      rows.push(row);
+      if (eligible) {
+        run.push(row);
+        if (run.length === 3) windows.push(run);
+      }
+      last = index;
+    }
+    return { rows, windows };
+  }
   function lookupFromDoc(doc, query) {
     if (!query.term && !query.phrase) return null;
     const months = (doc.periods && doc.periods.months) || [];
@@ -352,7 +389,8 @@
         const idx = monthOrder.indexOf(m.month);
         const df = idx >= 0 && typeof arr[idx] === "number" ? arr[idx] : 0;
         const den = totals(m.month);
-        return { month: m.month, df, denominator: den, rate: den > 0 ? 1000 * df / den : null, partial: !!m.partial };
+        return { month: m.month, df, denominator: den, rate: den > 0 ? 1000 * df / den : null, partial: !!m.partial,
+          missing: idx !== months.indexOf(m) || !Number.isInteger(arr[idx]) };
       });
       return lookupFromSeries({ kind: "word", term: query.term, phrase: null, scope: query.scope, field: query.field, series, query });
     }
@@ -367,7 +405,8 @@
       const idx = monthOrder.indexOf(m.month);
       const df = idx >= 0 && typeof arr[idx] === "number" ? arr[idx] : 0;
       const den = totals(m.month);
-      return { month: m.month, df, denominator: den, rate: den > 0 ? 1000 * df / den : null, partial: !!m.partial };
+      return { month: m.month, df, denominator: den, rate: den > 0 ? 1000 * df / den : null, partial: !!m.partial,
+        missing: idx !== months.indexOf(m) || !Number.isInteger(arr[idx]) };
     });
     return lookupFromSeries({ kind: "phrase", term: null, phrase: query.phrase, scope: query.scope, field: query.field, series, query });
   }
@@ -856,6 +895,7 @@
     scopeKind,
     pairRow,
     lookupFromSeries,
+    evolution,
     resolveQuery,
     comparisonFromDoc,
     lookupFromDoc,

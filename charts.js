@@ -1,30 +1,38 @@
 /* PaperScope · 图表生命周期与统一配色（本地 ECharts 5.5.1；无 CDN）。
- * 颜色与 style.css 的 token 对应：--primary #1d4ed8、--analytics #6d5bd0 等；
- * 主题色映射集中在此定义，页面/视图不再散落硬编码色值。
+ * DOM 直接引用 CSS 变量，Canvas 在首次绘制和切换主题时读取同一套颜色。
  */
 (function () {
   "use strict";
   const PS = window.PS;
 
-  const PALETTE = {
-    blue: "#1d4ed8", purple: "#6d5bd0", cyan: "#0e7490", ochre: "#b45309",
-    slate: "#475569", green: "#15803d", rose: "#9f1239", olive: "#7c6f3a",
-    allBar: "#c5d8fe", allBarEdge: "#e4ebf8",
-    axis: "#cbd5e1", split: "#eef2f7", label: "#64748b", text: "#112343",
-    tooltipBg: "#112343",
-  };
+  const PALETTE = {};
+  function readPalette() {
+    const css = getComputedStyle(document.documentElement);
+    const color = name => css.getPropertyValue("--" + name).trim();
+    Object.assign(PALETTE, {
+      allBar: color("chart-bar"), allBarEdge: color("chart-partial"), edge: color("chart-edge"),
+      axis: color("border-strong"), split: color("border-soft"), label: color("text-muted"),
+      text: color("text"), paper: color("surface"), onFill: color("on-primary"),
+      tooltipBg: color("tooltip"), tooltipBorder: color("tooltip-border"),
+    });
+    for (const tone of ["blue", "cyan", "purple", "ochre", "rose", "slate"]) {
+      PALETTE[tone] = color("chart-" + tone);
+    }
+  }
+  readPalette();
 
   // 主题顺序：4 个 arXiv 学科分类 + 1 组生成式 AI 关键词（两类口径不同，不混称）。
   const TOPIC_ORDER = ["cs.LG", "cs.CL", "cs.AI", "cs.CV", "genai_keywords"];
   const TOPIC_META = {
-    "cs.AI": { label: "人工智能", kind: "category", color: PALETTE.blue },
-    "cs.LG": { label: "机器学习", kind: "category", color: PALETTE.cyan },
-    "cs.CL": { label: "计算语言学", kind: "category", color: PALETTE.purple },
-    "cs.CV": { label: "计算机视觉", kind: "category", color: PALETTE.ochre },
-    genai_keywords: { label: "生成式 AI 关键词", kind: "keywords", color: PALETTE.rose },
+    "cs.AI": { label: "人工智能", kind: "category", tone: "blue" },
+    "cs.LG": { label: "机器学习", kind: "category", tone: "cyan" },
+    "cs.CL": { label: "计算语言学", kind: "category", tone: "purple" },
+    "cs.CV": { label: "计算机视觉", kind: "category", tone: "ochre" },
+    genai_keywords: { label: "生成式 AI 关键词", kind: "keywords", tone: "rose" },
   };
   function topicLabel(key) { return (TOPIC_META[key] && TOPIC_META[key].label) || key; }
-  function topicColor(key) { return (TOPIC_META[key] && TOPIC_META[key].color) || PALETTE.slate; }
+  function topicColor(key) { return PALETTE[TOPIC_META[key]?.tone || "slate"]; }
+  function topicFill(key) { return "var(--chart-" + (TOPIC_META[key]?.tone || "slate") + ")"; }
 
   const charts = new Map(); // id -> { instance, observer, el }
 
@@ -47,7 +55,7 @@
     return pending;
   }
 
-  function chart(id) {
+  function chart(id, redraw) {
     const el = document.getElementById(id);
     if (!el || typeof window.echarts === "undefined") return null;
     let entry = charts.get(id);
@@ -68,6 +76,7 @@
       entry = { instance, observer, el };
       charts.set(id, entry);
     }
+    entry.redraw = redraw;
     entry.instance.clear();
     return entry.instance;
   }
@@ -90,7 +99,10 @@
       animationDuration: reducedMotion ? 0 : 220,
       textStyle: { fontFamily: FONT_STACK, color: PALETTE.text },
       tooltip: {
-        trigger: "axis", confine: true, backgroundColor: PALETTE.tooltipBg, borderWidth: 0,
+        trigger: "axis", confine: true, backgroundColor: PALETTE.tooltipBg,
+        borderWidth: 1, borderColor: PALETTE.tooltipBorder,
+        // 覆盖审计包含多渠道与日期，ECharts 默认不换行时会突破 confine 边界。
+        extraCssText: "white-space:normal;overflow-wrap:anywhere;max-width:min(100%,380px);",
         textStyle: { color: "#ffffff", fontSize: 12 },
         axisPointer: { type: "shadow", shadowStyle: { color: "rgba(160,184,231,0.10)" } },
       },
@@ -114,6 +126,15 @@
     }, extra || {});
   }
 
+  // 不刷新路由或取数。仅重画仍挂载的图表，保留趋势图图例的选择与分页。
+  window.addEventListener("paperscope:theme", () => {
+    readPalette();
+    for (const { el, instance, redraw } of charts.values()) {
+      if (!el.isConnected || instance.isDisposed() || !redraw) continue;
+      redraw(instance.getOption()?.legend?.[0]);
+    }
+  });
+
   window.addEventListener("resize", () => {
     for (const entry of charts.values()) if (!entry.instance.isDisposed()) entry.instance.resize();
   });
@@ -123,5 +144,6 @@
   PS.TOPIC_META = TOPIC_META;
   PS.topicLabel = topicLabel;
   PS.topicColor = topicColor;
+  PS.topicFill = topicFill;
   PS.charts = { load, chart, disposeCharts, baseOption, categoryAxis, valueAxis, reducedMotion };
 })();

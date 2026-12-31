@@ -84,6 +84,48 @@
     const entries = (payload && Array.isArray(payload.months)) ? payload.months.slice().sort((x, y) => String(x.month).localeCompare(String(y.month))) : [];
     const months = entries.map((m) => m.month);
     const byMonth = new Map(entries.map((m) => [m.month, m]));
+    // 3.0.1 覆盖审计：payload.periods 与 keyword_change 同源（coverage.build_periods）；
+    // 旧包无 periods 时保留按首尾时间窗口计算的旧行为（覆盖未核实）。
+    if (payload && payload.periods && Array.isArray(payload.periods.months) && payload.periods.months.length) {
+      const periods = payload.periods;
+      const pBy = new Map(periods.months.map((m) => [m.month, m]));
+      const partial = {}; const coverage = {}; const valid = []; const excluded = [];
+      for (const m of months) {
+        const entry = byMonth.get(m);
+        const pm = pBy.get(m);
+        const all = entry ? count(entry.all) : null;
+        const info = pm || { partial: true, coverage: "覆盖未核实（缺该月覆盖记录）", included: false, reason: "coverage" };
+        const isPartial = !!info.partial;
+        partial[m] = isPartial;
+        coverage[m] = { text: String(info.coverage || ""), partial: isPartial, known: !!pm };
+        if (!info.included) {
+          excluded.push({ month: m, reason: info.reason || (isPartial ? "partial" : "zero"), coverage: coverage[m].text });
+        } else if (all == null || all <= 0) {
+          excluded.push({ month: m, reason: "zero", coverage: coverage[m].text });
+        } else {
+          valid.push({ month: m, all });
+        }
+      }
+      const options = (Array.isArray(periods.pairs) ? periods.pairs : []).map((p) => ({ prev: p.prev, curr: p.curr, value: p.value }));
+      const singleMonth = periods.single_month || null;
+      const singlePartial = !!periods.single_partial;
+      const partialInfo = {
+        partial, coverage,
+        note: periods.partial_note || "",
+        unknown: false,
+        verified: !!periods.verified,
+        source: periods.source || "unverified",
+      };
+      const coverageNote = String(periods.coverage_note || "");
+      const singleNote = String(periods.single_note || "");
+      return {
+        entries, months, byMonth, partialInfo, valid, excluded, options,
+        defaultRange: options.length ? options[options.length - 1] : null,
+        singleMonth, singlePartial, coverageNote, singleNote,
+        defaultOption: options.length ? options[options.length - 1] : (singleMonth ? { prev: null, curr: singleMonth, value: singleMonth } : null),
+        verified: !!periods.verified,
+      };
+    }
     const partialInfo = PS.caliber.computePartialPeriods(months, payload ? payload.data_window : null, "month");
     const valid = [];
     const excluded = [];
@@ -135,6 +177,7 @@
       defaultRange: options.length ? options[options.length - 1] : null,
       singleMonth, singlePartial, coverageNote, singleNote,
       defaultOption: options.length ? options[options.length - 1] : (singleMonth ? { prev: null, curr: singleMonth, value: singleMonth } : null),
+      verified: false,
     };
   }
 
@@ -435,7 +478,53 @@
     return "\ufeff" + lines.join("\r\n") + "\r\n";
   }
 
+  // 每月遍历 32 个互斥组合。按载荷中的位序读取四类，关键词位不参与归类。
+  // 单类、多类、四类之外合计必须等于当月去重篇数。时间与空间均为 O(月数)。
+  function river(payload) {
+    const { groups, months, periods } = payload;
+    const categories = DEFAULT_GROUPS.filter(key => key !== KEYWORD_TOPIC);
+    const invalid = { rows: [], windows: [], error: "分类或月份数据不完整，无法核对主题构成。" };
+    if (!Array.isArray(groups) || groups.length !== DEFAULT_GROUPS.length
+        || !DEFAULT_GROUPS.every(key => groups.includes(key)) || !Array.isArray(months)) return invalid;
+    const bits = categories.map(key => 1 << groups.indexOf(key));
+    const labels = [...categories.map(key => "仅 " + labelOf(key)), "多分类", "四类之外"];
+    const audit = new Map((periods?.months || []).map(m => [m.month, m]));
+    const rows = [];
+    for (const { month, combos, all } of months) {
+      if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month) || month <= (rows.at(-1)?.month || "")) return invalid;
+      const counts = labels.map(() => 0);
+      const exact = Array(16).fill(0);
+      const info = audit.get(month);
+      let valid = Number.isSafeInteger(all) && all > 0 && Object.keys(combos || {}).length === 32
+        && (!info || info.all === all);
+      for (let mask = 0; valid && mask < 32; mask++) {
+        const n = combos[mask];
+        if (!Number.isSafeInteger(n) || n < 0) { valid = false; break; }
+        const hits = bits.filter(bit => mask & bit);
+        // 合并关键词位，按固定四分类位序归一化，即使载荷中的组顺序发生变化。
+        const code = bits.reduce((v, bit, i) => mask & bit ? v | (1 << i) : v, 0);
+        exact[code] += n;
+        counts[hits.length === 0 ? 5 : hits.length > 1 ? 4 : bits.indexOf(hits[0])] += n;
+      }
+      valid = valid && counts.reduce((sum, n) => sum + n, 0) === all;
+      rows.push({ month, all, counts: valid ? counts : null, exact: valid ? exact : null,
+        coverage: periods?.verified && info ? info.coverage : "覆盖未核实" });
+    }
+    // 将多分类篇数作为当月命中数，沿用 P5 的分母、序列及连续月对校验。
+    const windows = [];
+    if (periods?.months?.length) {
+      const timeline = { ...periods, months: periods.months.map(m => ({ ...m, totals: { all: m.all } })) };
+      const series = rows.map(r => ({ month: r.month, denominator: r.all,
+        df: r.counts?.[4], partial: audit.get(r.month)?.partial }));
+      const scan = PS.keywordChange.evolution(timeline, series, "all");
+      const byMonth = new Map(rows.map(r => [r.month, r]));
+      for (const run of scan.windows) windows.push(run.map(r => byMonth.get(r.month)));
+    }
+    return { labels, rows, windows };
+  }
+
   PS.topicCross = {
+    river,
     DEFAULT_GROUPS, KEYWORD_TOPIC,
     labelOf, abbrOf, kindOf, fullName, groupDefs,
     count, fmtNum, pctText, jaccardText, signed, signedPP, deltaPhrase,

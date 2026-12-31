@@ -144,12 +144,12 @@
    * 返回 partial（true/false）、coverage（每期覆盖说明，供 tooltip）、note（图例/脚注说明）。
    * 缺数据窗口时无法核验，首尾期保守标记为部分覆盖并注明「无法核验」。
    */
-  function computePartialPeriods(periods, dataWindow, kind = "month") {
+  function computePartialPeriods(periods, dataWindow, kind = "month", coverageInfo = null) {
     const partial = {};
     const coverage = {};
     const unit = kind === "year" ? "年" : "月";
     for (const p of periods) { partial[p] = false; coverage[p] = { text: "", partial: false, known: false }; }
-    if (!periods.length) return { partial, coverage, note: "", unknown: false };
+    if (!periods.length) return { partial, coverage, note: "", unknown: false, verified: false, source: "unverified" };
     const first = periods[0];
     const last = periods[periods.length - 1];
     const minIso = dataWindow && dataWindow.min_published_at;
@@ -196,7 +196,29 @@
     } else {
       note = `* 无部分${unit}份：首尾${unit}均覆盖完整自然${unit}`;
     }
-    return { partial, coverage, note, unknown };
+    let verified = false;
+    let source = "unverified";
+    let unknownOut = unknown;
+    // 覆盖审计（3.0.1）：已核验清单覆盖首尾窗口判定（渠道完整 + 自然月完整 + 日期口径一致）
+    const cov = coverageInfo && coverageInfo.verified && kind === "month" ? coverageInfo : null;
+    if (cov && cov.months && typeof cov.months === "object") {
+      let used = false;
+      for (const p of periods) {
+        const entry = cov.months[p];
+        if (!entry || typeof entry !== "object") continue;
+        used = true;
+        const isPartial = !!entry.partial;
+        partial[p] = isPartial;
+        coverage[p] = { text: String(entry.text || ""), partial: isPartial, known: true };
+      }
+      if (used) {
+        verified = true;
+        source = "coverage_audit";
+        unknownOut = false;
+        note = `* 覆盖审计：${cov.note || "已核验渠道覆盖、自然月完整与日期口径。"}`;
+      }
+    }
+    return { partial, coverage, note, unknown: unknownOut, verified, source };
   }
 
   function isMultiYear(periods) {
@@ -667,7 +689,8 @@
               currentExpected = value;
             }
             currentPartial = computePartialPeriods(
-              parsed.periods, e6.topic_distribution && e6.topic_distribution.data_window, "month"
+              parsed.periods, e6.topic_distribution && e6.topic_distribution.data_window, "month",
+              (meta && meta.coverage) || null
             ).partial[target.month];
           }
         } else {
@@ -678,7 +701,8 @@
             const parsed = parseSeries(e6.monthly_trends || [], "month");
             if (target && parsed.periods.includes(target.month)) {
               currentPartial = computePartialPeriods(
-                parsed.periods, e6.topic_distribution && e6.topic_distribution.data_window, "month"
+                parsed.periods, e6.topic_distribution && e6.topic_distribution.data_window, "month",
+                (meta && meta.coverage) || null
               ).partial[target.month];
             }
           }
@@ -733,7 +757,7 @@
               evidenceLabel = "主题交叉分析来源已核验（E6 同口径）";
             }
             const periods = months.map((m) => m.month).sort();
-            currentPartial = computePartialPeriods(periods, payload.data_window, "month").partial[target.month];
+            currentPartial = computePartialPeriods(periods, payload.data_window, "month", (meta && meta.coverage) || null).partial[target.month];
           }
         } else {
           evidenceState = state;

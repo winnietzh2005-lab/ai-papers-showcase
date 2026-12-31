@@ -15,6 +15,11 @@
     parseSeries, cell, computePartialPeriods, isMultiYear, periodAxisLabel, periodFullLabel,
   } = PS.caliber;
 
+  // 知识河流「光之河」离线渲染（scripts/knowledge_river，Blender 出图）。
+  // 仅作为绘图不可用时的候选。必须另行核对绑定的快照和六组计数。
+  const RIVER_ART_MONTHS = new Set(["2026-08", "2026-09", "2026-10", "2026-11", "2026-12"]);
+  const RIVER_ART_WIDTHS = [800, 1600];
+
   const DEFAULT_LIMITS = [
     "样本为定向检索采集的 arXiv 论文（按 UTC 发布月统计，每篇论文每月只计一次）；受检索式与截断影响，不能推断全领域热度变化。",
     "每千篇命中数 = 1000 × DF ÷ 当月该范围内去重论文总数；分母随范围（全样本 / 分类 / 关键词组）改变。",
@@ -28,7 +33,7 @@
     const route = PS.router.currentRoute ? PS.router.currentRoute() : { params: {}, issues: [] };
     const rp = (route && route.params) || {};
     const routeIssues = (route && Array.isArray(route.issues)) ? route.issues : [];
-    const view = rp.view === "keywords" ? "keywords" : (rp.view === "stats" ? "stats" : "cross");
+    const view = rp.view === "time" ? "time" : rp.view === "keywords" ? "keywords" : (rp.view === "stats" ? "stats" : "cross");
 
     let e6 = null;
     let cross = null;
@@ -40,13 +45,13 @@
         if (err && err.status === 404) return null;
         throw err;
       });
-    const crossPromise = (view === "cross")
+    const crossPromise = (view === "cross" || view === "time")
       ? PS.api("/api/analysis/topic-cross")
         .then((data) => ({ ok: true, data }))
         .catch((err) => ({ ok: false, error: err }))
       : Promise.resolve(null);
-    const kwPromise = (view === "keywords")
-      ? PS.api(keywordApiUrl(rp))
+    const kwPromise = (view === "keywords" || view === "time")
+      ? PS.api(keywordApiUrl(view === "time" ? {} : rp))
         .then((data) => ({ ok: true, data }))
         .catch((err) => ({ ok: false, error: err }))
       : Promise.resolve(null);
@@ -57,7 +62,7 @@
     kwRes = results[2];
     const kwPayload = kwRes && kwRes.ok ? kwRes.data : null;
 
-    if (view !== "keywords" && !e6 && !cross) {
+    if (view !== "time" && view !== "keywords" && !e6 && !cross) {
       main.innerHTML = `${PS.ui.pageHeader({
         eyebrow: "研究工作台 · ANALYTICS",
         title: "科研分析",
@@ -112,7 +117,7 @@
 
     const monthly = parseSeries(e6 ? (e6.monthly_trends || []) : [], "month");
     const yearly = parseSeries(e6 ? (e6.yearly_trends || []) : [], "year");
-    const monthlyPartial = computePartialPeriods(monthly.periods, win, "month");
+    const monthlyPartial = computePartialPeriods(monthly.periods, win, "month", (meta && meta.coverage) || null);
     const yearlyPartial = computePartialPeriods(yearly.periods, win, "year");
 
     function heatTable() {
@@ -123,7 +128,7 @@
         const cells = periods.map(month => {
           const {count, share, growth, reason} = PS.caliber.monthlyHeat(monthly, monthlyPartial, month, topic);
           const text = growth == null ? reason : (growth > 0 ? "+" : "") + (growth * 100).toFixed(1) + "%";
-          const shade = share == null ? "" : `style="background-color:rgba(109,91,208,${0.03 + 0.42 * share})"`;
+          const shade = share == null ? "" : `style="background-color:color-mix(in srgb, var(--analytics) ${4 + 28 * share}%, var(--surface))"`;
           return `<td ${shade} data-month="${esc(month)}">
             <strong>${share == null ? "—" : (share * 100).toFixed(1) + "%"}</strong>
             <span>${count == null ? "缺数" : fmtNum(count) + " 篇"}</span>
@@ -174,7 +179,7 @@
       </section>
       <section class="card chart-card" id="an-heat" aria-labelledby="an-heat-title">
         <div class="card-title-row"><div><h2 id="an-heat-title">月度主题热力图与篇数环比</h2>
-          <p class="card-sub">颜色越深，主题篇数占当月样本的比例越高。主题可重叠，各行占比无需相加。</p></div></div>
+          <p class="card-sub">紫色越浓，主题篇数占当月样本的比例越高。主题可重叠，各行占比无需相加。</p></div></div>
         ${view === "stats" ? heatTable() : ""}
         <p class="chart-foot">环比 =（当月篇数 − 上月篇数）÷ 上月篇数。只比较相邻完整月，* 标注部分月或覆盖未知的边界月。数据来自 E6 月度表，仅反映定向样本。</p>
       </section>
@@ -203,12 +208,13 @@
       ${PS.ui.pageHeader({
         eyebrow: "研究工作台 · ANALYTICS",
         title: "科研分析",
-        subtitle: "围绕定向采集样本的研究主题与关键词变化：主题构成与交叉、关键词升降与命中论文追溯、原有 E6 统计。",
+        subtitle: view === "time" ? "拖动月份滑块，选择主题或连线，查看共同命中的论文。" : "围绕定向采集样本的研究主题与关键词变化：主题构成与交叉、关键词升降与命中论文追溯、原有 E6 统计。",
         chips: headerChips,
-        caliber: "口径：主题多标签独立计数（占比之和可超过 100%）· 时间按 <code>published_at</code> 的 UTC 发布月 · 缺失值不补 0、真零保留 · 关键词升降按文档频次 DF 与每千篇标准化（完整口径与样本限制见页面底部「数据与方法」）",
+        caliber: view === "time" ? "按 UTC 发布月统计。主题可重叠，每个主题内按论文编号去重。覆盖不完整的月份只供单月查看。" : "口径：知识河流每篇一次 · 交叉矩阵按主题多标签独立计数（占比之和可超过 100%）· 时间按 <code>published_at</code> 的 UTC 发布月 · 缺失值不补 0、真零保留 · 关键词升降按文档频次 DF 与每千篇标准化（完整口径与样本限制见页面底部「数据与方法」）",
       })}
       <nav class="an-tabs" role="tablist" aria-label="科研分析页内导航">
         ${tabBtn("cross", "主题交叉")}
+        ${tabBtn("time", "科研时光机")}
         ${tabBtn("stats", "原有统计")}
         ${tabBtn("keywords", "关键词变化")}
       </nav>
@@ -216,6 +222,7 @@
         <section id="an-panel-cross" role="tabpanel" aria-labelledby="an-tab-cross" ${view !== "cross" ? "hidden" : ""}>
           ${view === "cross" ? `${provNote}<section class="card tx-section" id="tx-section" aria-label="主题构成与交叉分析"></section>` : ""}
         </section>
+        <section id="an-panel-time" role="tabpanel" aria-labelledby="an-tab-time" ${view !== "time" ? "hidden" : ""}></section>
         <section id="an-panel-stats" role="tabpanel" aria-labelledby="an-tab-stats" ${view !== "stats" ? "hidden" : ""}>
           ${view === "stats" ? `${provNote}${e6 ? statsHtml : `<div class="note neutral">E6 运行产物不可用，原有统计暂不可用。</div>`}` : ""}
         </section>
@@ -230,7 +237,7 @@
 
     /* ---------- 页内导航：点击 / 方向键切换页签（pushState + 原地重渲染，保留前进后退） ---------- */
     function switchView(nextView) {
-      if (!["cross", "stats", "keywords"].includes(nextView) || nextView === view) return;
+      if (!["cross", "time", "stats", "keywords"].includes(nextView) || nextView === view) return;
       const st = PS.state.analytics || (PS.state.analytics = {});
       st.pendingTab = nextView;
       const hash = nextView === "cross" ? "#/analytics" : `#/analytics?view=${nextView}`;
@@ -244,7 +251,7 @@
     }
     const tablist = main.querySelector(".an-tabs");
     if (tablist) {
-      const order = ["cross", "stats", "keywords"];
+      const order = ["cross", "time", "stats", "keywords"];
       tablist.addEventListener("click", (event) => {
         const btn = event.target && event.target.closest ? event.target.closest("[data-an-view]") : null;
         if (btn) switchView(btn.dataset.anView);
@@ -270,6 +277,20 @@
     function renderTopicCross(payload) {
       const txSection = document.getElementById("tx-section");
       if (!txSection) return;
+      // 渲染图加载失败（资源缺失/断网）时还原占位色条，图框不空着；事件不冒泡，用捕获阶段。
+      if (!txSection.dataset.riverArtBound) {
+        txSection.dataset.riverArtBound = "1";
+        txSection.addEventListener("error", (event) => {
+          const img = event.target;
+          if (!(img instanceof HTMLImageElement) || !img.classList.contains("river-art-img")) return;
+          const fig = img.closest("figure.river-art");
+          const bar = fig && fig.nextElementSibling;
+          if (fig && bar && bar.classList.contains("river-bar-fallback")) {
+            fig.hidden = true;
+            bar.hidden = false;
+          }
+        }, true);
+      }
       if (!payload) {
         const oldPkg = crossError && crossError.status === 404;
         txSection.innerHTML = `<div class="card-title-row"><div><h2 id="tx-title">主题构成与交叉分析</h2><p class="card-sub">主题构成、交叉矩阵与 Jaccard 交并比</p></div></div>
@@ -312,6 +333,77 @@
         txSection.innerHTML = `<div class="card-title-row"><div><h2 id="tx-title">主题构成与交叉分析</h2><p class="card-sub">主题构成、交叉矩阵与 Jaccard 交并比</p></div></div>
           <div class="note neutral">${esc(state.singleNote || "暂无可用的主题交叉数据。")}</div>`;
         return;
+      }
+
+      const river = TC.river(payload);
+      let riverMonth = tx.curr;
+      const colors = (river.labels || []).map((_, i) => `var(--river-${i + 1})`);
+
+      // 各月独立归一化。只连接同一合格窗口内的月截面，不推断论文迁移。
+      function riverWindow(run) {
+        const height = 140, step = 96, width = (run.length - 1) * step;
+        const base = run.map(() => height);
+        const bands = colors.map((color, i) => {
+          const lower = base.map((y, j) => `${j * step},${y}`);
+          const upper = run.map((r, j) => {
+            base[j] -= height * r.counts[i] / r.all;
+            return `${j * step},${base[j]}`;
+          });
+          return `<polygon fill="${color}" points="${lower.concat(upper.reverse()).join(" ")}"/>`;
+        });
+        return `<div class="table-wrap" tabindex="0" aria-label="连续月构成，可横向滚动">
+          <svg role="img" aria-label="各月分类占比，分组顺序与下方明细从下向上对应" width="100%" style="min-width:${width + 84}px" viewBox="-42 0 ${width + 84} 168">
+          ${bands.join("")}${run.map((r,j) => `<text x="${j * step}" y="160" font-size="13" text-anchor="middle" fill="currentColor">${esc(r.month)}</text>`).join("")}</svg>
+          <table><caption>逐月篇数 · 各月总高度为 100%</caption><thead><tr><th>分组</th>${run.map(r => `<th>${esc(r.month)}</th>`).join("")}</tr></thead>
+          <tbody>${[...river.labels,"合计"].map((label,i) => `<tr><th>${esc(label)}</th>${run.map(r => `<td>${fmtNum(r.counts[i] ?? r.all)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
+      }
+
+      async function riverArt(row) {
+        if (!RIVER_ART_MONTHS.has(row.month)) return "";
+        const response = await fetch("assets/river/binding.json", {cache:"no-cache"});
+        if (!response.ok) return "";
+        const binding = await response.json();
+        const counts = binding.counts?.[row.month];
+        if (!snap.dataset_sha256 || binding.dataset !== snap.dataset_sha256 ||
+            !Array.isArray(counts) || counts.length !== 6 || !counts.every((n,i) => n === row.counts[i])) return "";
+        const srcset = theme => RIVER_ART_WIDTHS.map(w => `assets/river/river-${row.month}-${theme}-${w}.webp ${w}w`).join(", ");
+        const lanes = row.counts.filter(Boolean).length === 5 ? "五股" : "六股";
+        const alt = `知识河流 · ${row.month}，${lanes}主题水流并流，每股宽度与下方图例的占比对应。`;
+        const img = (theme, cls) => `<img class="river-art-img ${cls}" src="assets/river/river-${row.month}-${theme}-1600.webp" srcset="${srcset(theme)}" sizes="(max-width: 900px) 100vw, 1100px" width="1600" height="720" alt="${esc(alt)}" decoding="async">`;
+        return `<figure class="river-art">${img("light", "river-art-light")}${img("dark", "river-art-dark")}
+          <figcaption>光之河 · ${lanes}并流，宽度表示该月占比。每 25 篇约 1 片纸页，光点和等高线为装饰，流向不代表时间或论文迁移。</figcaption></figure>`;
+      }
+
+      let disposeRiver;
+      PS.router.onCleanup(() => disposeRiver?.());
+      function drawRiver() {
+        disposeRiver?.();
+        const host = txSection.querySelector("#river-detail");
+        const row = river.rows.find(r => r.month === riverMonth);
+        if (host && row?.counts) disposeRiver = PS.mountRiver(host, row, river.labels, snap.dataset_sha256, riverArt);
+      }
+      function riverDetail() {
+        const row = river.rows.find(r => r.month === riverMonth);
+        if (!row?.counts) return '<p class="note warn">组合计数或月总量未通过核对，该月不绘图。</p>';
+        const shares = row.counts.map(n => 100 * n / row.all);
+        return `<div class="river-meta"><strong>${esc(row.month)} · 去重 ${fmtNum(row.all)} 篇</strong>
+          <details><summary>${esc(row.coverage?.includes("渠道覆盖不完整") ? "渠道覆盖不完整" : "覆盖与日期口径")} · 查看详情</summary>
+          <p>${esc(row.coverage || "覆盖未核实")}</p></details></div>
+          <div class="river-bar" aria-hidden="true">${shares.map((v,i) => `<span style="width:${v}%;background:${colors[i]}"></span>`).join("")}</div>
+          <div class="river-field"><div class="river-canvas" hidden><canvas role="img"></canvas></div>
+          <ul class="river-key"></ul></div>
+          <div class="river-actions"></div><div class="river-results" aria-live="polite"></div>`;
+      }
+
+      function riverHtml() {
+        if (river.error) return `<p class="note warn">${esc(river.error)}</p>`;
+        return `<article class="card tx-river" aria-labelledby="river-title">
+          <div class="card-title-row"><h3 id="river-title">知识河流 · 分类构成</h3>
+          <label class="control control-inline">单月核对<select id="river-month">${river.rows.map(r => `<option ${r.month === riverMonth ? "selected" : ""}>${esc(r.month)}</option>`).join("")}</select></label></div>
+          <div id="river-detail">${riverDetail()}</div>
+          <p class="hint">每篇只计一次。仅看机器学习（LG）、计算语言学（CL）、人工智能（AI）、计算机视觉（CV）。命中至少两类归入多分类，未命中归入四类之外。关键词不参与分组。下方矩阵允许重叠。</p>
+          <p class="card-sub">${river.windows.length} 个可比窗口 · 需连续至少三个月覆盖完整且相邻月获准比较。${river.windows.length ? "色带表示各月样本占比，不能据此推断论文迁移。" : "仅展示单月样本，不判断跨月变化。"}</p>
+          ${river.windows.map(riverWindow).join("")}</article>`;
       }
 
       function bindingHtml() {
@@ -523,19 +615,17 @@
             const aria = i === j
               ? `${TC.fullName(rowKey)}：${TC.monthLabel(tx.curr)} 命中 ${c.both == null ? "暂无数据" : fmtNum(c.both) + " 篇"}，交并比 ${TC.jaccardText(pair)}（对角线，该组自身）`
               : `${TC.fullName(rowKey)} 与 ${TC.fullName(colKey)}：${TC.monthLabel(tx.curr)} 共同命中 ${c.both == null ? "暂无数据" : fmtNum(c.both) + " 篇"}，并集 ${c.union == null ? "暂无数据" : fmtNum(c.union) + " 篇"}，交并比 ${TC.jaccardText(pair)}`;
-            const light = 98 - c.q * 61;
-            const color = c.q > 0.6 ? "#ffffff" : "#183367";
             const pressed = i === selI && j === selJ;
-            return `<td><button type="button" class="tx-cell" data-tx-cell="${i}:${j}" data-a="${esc(rowKey)}" data-b="${esc(colKey)}" aria-pressed="${pressed ? "true" : "false"}" aria-label="${esc(aria)}" title="${esc(aria)}" style="background:hsl(220, 73%, ${light.toFixed(1)}%);color:${color}">${esc(c.valueText)}</button></td>`;
+            return `<td><button type="button" class="tx-cell" data-tx-cell="${i}:${j}" data-a="${esc(rowKey)}" data-b="${esc(colKey)}" aria-pressed="${pressed ? "true" : "false"}" aria-label="${esc(aria)}" title="${esc(aria)}" style="--intensity:${(100 * c.q).toFixed(1)}%">${esc(c.valueText)}</button></td>`;
           }).join("");
           const kindTag = TC.kindOf(rowKey) === "keywords" ? `<span class="tx-kind">关键词组</span>` : "";
           return `<tr><th scope="row" class="tx-row-head"><span class="tx-row-name">${esc(TC.labelOf(rowKey))}</span><span class="tx-row-code">${esc(rowKey)}</span>${kindTag}</th>${cells}</tr>`;
         }).join("");
         const keyLine = model.groups.map((k) => `${TC.abbrOf(k)}=${TC.fullName(k)}`).join(" · ");
-        const swatches = [98, 82, 66, 50, 34].map((l) => `<span class="tx-swatch" style="background:hsl(220, 73%, ${l}%)" aria-hidden="true"></span>`).join("");
+        const swatches = [0, 25, 50, 75, 100].map((l) => `<span class="tx-swatch" style="--intensity:${l}%" aria-hidden="true"></span>`).join("");
         const scaleText = model.metric === "jaccard"
-          ? "颜色越深，交集占并集的比例越高（0% → 100%，空并集为未知）"
-          : `颜色越深，共同命中的篇数越多（0 → 最大 ${fmtNum(model.maxBoth)} 篇）`;
+          ? "蓝色越浓，交集占并集的比例越高（0% → 100%，空并集为未知）"
+          : `蓝色越浓，共同命中的篇数越多（0 → 最大 ${fmtNum(model.maxBoth)} 篇）`;
         return `<div class="tx-grid">
             <div class="tx-matrix-wrap">
               <table class="tx-matrix" id="tx-matrix" role="grid" aria-label="${esc(TC.monthLabel(tx.curr))} 主题交叉矩阵（5 组）">
@@ -575,7 +665,7 @@
           <small>Gen 为生成式 AI 短语组。共同命中不代表论文互相引用。</small></div></div></article>`;
       }
       function drawNetwork() {
-        const instance=PS.charts.chart("tx-network");
+        const instance=PS.charts.chart("tx-network", drawNetwork);
         if (!instance) return;
         const totals=groupKeys.map(k=>TC.pairDetail(null,currEntry,k,k,groupKeys,null,tx.curr).both);
         const max=Math.max(1,...totals);
@@ -585,19 +675,20 @@
           const selected=key===tx.cellA || key===tx.cellB;
           return {id:key,name:TC.abbrOf(key),value:totals[i],x:Math.round(100*Math.cos(angle)),y:Math.round(100*Math.sin(angle)),
             symbolSize:30+28*Math.sqrt((totals[i]||0)/max),
-            itemStyle:{color:PS.topicColor(key),borderColor:selected?"#c7dbff":"#fff",borderWidth:selected?5:2}};
+            itemStyle:{color:PS.topicColor(key),borderColor:selected?PS.PALETTE.text:PS.PALETTE.paper,borderWidth:selected?5:2}};
         });
         const links=pairs.map(d=>{
           const selected=TC.cellKey(d.a,d.b,groupKeys)===tx.cellKey;
           return {source:d.a,target:d.b,value:d.both,lineStyle:{
-            color:selected?"#2256cc":"#90a9d0",opacity:selected?1:0.58,width:1+7*d.both/pairs[0].both}};
+            color:selected?PS.PALETTE.blue:PS.PALETTE.edge,opacity:selected?1:0.58,width:1+7*d.both/pairs[0].both}};
         });
         const edgeTitle=r=>TC.labelOf(r.source)+" × "+TC.labelOf(r.target);
-        instance.setOption({animation:false,tooltip:{trigger:"item",confine:true,renderMode:"richText",
+        instance.setOption({animation:false,tooltip:{...PS.charts.baseOption().tooltip,trigger:"item",renderMode:"richText",
           formatter:p=>(p.dataType==="edge"?edgeTitle(p.data):TC.labelOf(p.data.id))+" · "+(p.data.value==null?"未知":fmtNum(p.data.value)+" 篇")},
           series:[{type:"graph",layout:"none",left:36,right:36,top:44,bottom:44,roam:false,
-            data:nodes,links,label:{show:true,color:"#fff",fontWeight:700},
-            emphasis:{focus:"adjacency",lineStyle:{opacity:1,color:"#2256cc"}}}]});
+            data:nodes,links,label:{show:true,color:PS.PALETTE.onFill,fontWeight:700},
+            emphasis:{focus:"adjacency",lineStyle:{opacity:1,color:PS.PALETTE.blue}}}]});
+        instance.off("click");
         instance.on("click",p=>{
           const {source,target,id}=p.data;
           selectCell(source||id,target||id,false);
@@ -613,15 +704,16 @@
               <select id="tx-range" aria-label="比较月份">${rangeOptionsHtml()}</select>
             </label>
           </div>
-          <p class="tx-range-note muted" id="tx-range-note">${esc(`共 ${fmtNum(payload.dataset && payload.dataset.record_count)} 篇定向采集的 arXiv 论文 · 按 UTC 发布月统计。${state.coverageNote}${state.singleNote ? " " + state.singleNote : ""} 时间窗口完整仍不代表全量采集。`)}</p>
+          <p class="tx-range-note muted" id="tx-range-note">${esc(`共 ${fmtNum(payload.dataset && payload.dataset.record_count)} 篇定向采集的 arXiv 论文 · 按 UTC 发布月统计。${state.verified ? "覆盖已核验（渠道覆盖 + 日期口径审计）。" : "覆盖未核实（未附覆盖审计清单，仅按首尾时间窗口判断）。"}${state.coverageNote}${state.singleNote ? " " + state.singleNote : ""} 时间窗口完整仍不代表全量采集。`)}</p>
           ${urlNote ? `<div class="note warn" id="tx-url-note" role="alert">${esc(urlNote.trim())}</div>` : `<div class="note warn" id="tx-url-note" role="alert" hidden></div>`}
           ${bindingHtml()}
+          ${riverHtml()}
           <div id="tx-topics" class="tx-topics" role="group" aria-label="分析主题">${topicTabsHtml()}</div>
           ${networkHtml()}
           ${composeHtml(comp)}
           <article class="card tx-matrix-card" aria-labelledby="tx-matrix-title">
             <div class="card-title-row">
-              <div><h3 id="tx-matrix-title">${esc(TC.monthLabel(tx.curr))} · 主题交叉矩阵</h3><p class="card-sub">选择方格查看两组重叠与上月对比；对角线为该组自身篇数</p></div>
+              <div><h3 id="tx-matrix-title">${esc(TC.monthLabel(tx.curr))} · 主题交叉矩阵</h3><p class="card-sub">选择方格查看两组重叠，合格月对可与上月比较；对角线为该组自身篇数</p></div>
               <div class="tx-matrix-controls">
                 <div class="segment" role="group" aria-label="矩阵指标">
                   <button type="button" data-tx-metric="count" aria-pressed="${tx.matrix === "count" ? "true" : "false"}">共同命中篇数</button>
@@ -658,6 +750,7 @@
       function rerender(focusSelector) {
         const y = typeof window.scrollY === "number" ? window.scrollY : 0;
         txSection.innerHTML = innerHtml();
+        drawRiver();
         drawNetwork();
         if (focusSelector) {
           const target = txSection.querySelector(focusSelector);
@@ -734,6 +827,11 @@
         if (link) saveAnalyticsState();
       });
       txSection.addEventListener("change", (event) => {
+        if (event.target.id === "river-month") {
+          riverMonth = event.target.value;
+          txSection.querySelector("#river-detail").innerHTML = riverDetail();
+          drawRiver();
+        }
         if (event.target && event.target.id === "tx-range") applyRange(event.target.value);
       });
       txSection.addEventListener("keydown", (event) => {
@@ -765,6 +863,7 @@
       });
 
       txSection.innerHTML = innerHtml();
+      drawRiver();
       drawNetwork();
 
       if (tx.routeFrom) {
@@ -793,7 +892,7 @@
         root.innerHTML = `<section class="card kw-card" id="kw-panel"><div class="card-title-row"><div><h2 id="kw-title">关键词变化</h2><p class="card-sub">关键词文档频次、每千篇标准化与升降榜</p></div></div>
           <div class="note neutral">${oldPkg
             ? "当前静态快照为旧版构建包，不含关键词升降分析数据（缺 keyword_change 能力）；请重新构建静态站或使用完整版。主题交叉与原有统计仍可使用。"
-            : `关键词变化数据加载失败：${esc((kwRes.error && kwRes.error.message) || "接口不可用")}。`}</div></section>`;
+            : `关键词变化数据加载失败：${esc(String((kwRes.error && kwRes.error.message) || "接口不可用").replace(/。$/, ""))}。`}</div></section>`;
         return;
       }
       let kw = kwRes.data;
@@ -952,6 +1051,33 @@
         const candCard = `<div class="kw-stat"><small>入选候选词</small><b>${fmtNum(cmp.candidate_terms)}</b><small>${cmp.single ? `当月 DF ≥ ${esc(String(q.threshold))}` : `两月合计 DF ≥ ${esc(String(q.threshold))}`} · 仅展示阈值</small></div>`;
         return currCard + prevCard + candCard;
       }
+      function evolutionHtml(lk) {
+        const result = KW.evolution(kw.periods, lk.series, lk.scope);
+        if (result.error) return `<p class="note warn">${esc(result.error)}</p>`;
+        const summary = result.windows.map(run => {
+          const first = run[0], end = run.at(-1);
+          return `<p>${esc(first.month)} 至 ${esc(end.month)} · 连续 ${run.length} 个月 · 每千篇命中数首尾差
+            <strong>${KW.signedRate(end.rate - first.rate)}</strong>（末月减首月，仅描述样本）</p>`;
+        }).join("") || '<p class="hint">没有连续三个可比月。仅核对各月样本，不计算跨月变化。</p>';
+        const rows = result.rows.map(r => {
+          const url = r.df > 0 && linkForLookup(r.month, r.df);
+          const hits = url ? `<a href="${esc(url)}" aria-label="查看 ${esc(r.month)} 命中的 ${r.df} 篇论文">${fmtNum(r.df)} 篇 ↗</a>`
+            : r.df == null ? "—" : fmtNum(r.df);
+          return `<tr><th scope="row">${esc(r.month)}</th><td>${hits}</td>
+            <td>${r.df == null ? "—" : fmtNum(r.den)}</td><td>${r.rate == null ? "—" : KW.fmtRate(r.rate)}</td>
+            <td class="kw-audit">${r.gap ? "前有缺月 · " : ""}${esc(r.reason)}</td></tr>`;
+        }).join("");
+        return `<section id="kw-evolution" aria-labelledby="kw-evolution-title">
+          <h4 id="kw-evolution-title">长周期演化 · ${result.windows.length} 个可比窗口</h4>
+          ${summary}
+          <details><summary>逐月核对覆盖与命中论文（${result.rows.length} 个月）</summary>
+            <p class="hint">固定当前范围和匹配规则，按 UTC 发布月统计。仅连接覆盖已核验、日期口径一致且分母有效的相邻月。点击命中数查看论文。</p>
+            <div class="table-wrap" tabindex="0" role="region" aria-label="逐月样本，可横向滚动">
+              <table class="kw-table"><thead><tr><th>发布月</th><th>命中</th><th>范围内论文</th><th>每千篇</th><th class="kw-audit">覆盖依据</th></tr></thead>
+              <tbody>${rows}</tbody></table>
+            </div>
+          </details></section>`;
+      }
       function lookupDetailHtml() {
         const lk = kw.lookup;
         const q = kw.query;
@@ -996,7 +1122,8 @@
           <p class="kw-formula" id="kw-formula">${esc(formula || "分母不可用（为 0 或缺月），每千篇指标未知。")}</p>
           ${zeroNote}
           <p class="hint kw-limit">样本限制：定向采集样本，受检索式与截断影响；DF 为不同 paper_id 数（每篇每月只计一次），与 E6 词频 TF 口径不同；${kindWord ? "单词按完整词元相等匹配（标题与摘要分别分词后取并集，不拼接字段）" : "短语按 E6 原匹配函数（标题 + 空格 + 摘要合并后大小写无关子串）"}；变化仅描述该样本。</p>
-          <div class="kw-detail-actions" id="kw-detail-actions">${currLink}${prevLink}</div>`;
+          <div class="kw-detail-actions" id="kw-detail-actions">${currLink}${prevLink}</div>
+          ${evolutionHtml(lk)}`;
       }
       function manualResultHtml() {
         return "";
@@ -1056,7 +1183,8 @@
           : `<div class="note ${e6State === "mismatch" ? "warn" : "neutral"}" id="kw-prov">${e6Badge} ${esc(kp.label || "E6 来源未核验或不可用")}；关键词分析按当前数据集与${rule.source === "e6" ? "最近成功 E6 的" : "默认"}主题规则计算；进入论文探索的链接在列表页按当前证据核对。</div>`;
         const sourceLabel = rule.source === "e6" ? "E6 运行规则" : "默认回退规则（无可用 E6 规则）";
         const sourceLine = `<p class="kw-source muted" id="kw-source">结果绑定：数据集 <code>${esc(snap.snap || "")}…</code>（<code>${esc(String(snap.dataset_sha256 || "").slice(0, 16))}…</code>，${fmtNum(kw.dataset && kw.dataset.record_count)} 条）· E6 运行 <code>${esc(snap.e6_run_dir || "—")}</code> · 主题规则 ${esc(sourceLabel)}（运行 <code>${esc(rule.run_dir || "—")}</code>；分类 ${esc((rule.categories || []).join("、"))}；关键词 ${esc((rule.keyword_phrases || []).join(" / "))}）· 分词规则 <code>${esc(tok.version || "")}</code>（停用词 ${esc(String(tok.stopword_count || ""))} 个，无词干化）</p>`;
-        const rangeNote = `共 ${fmtNum(kw.dataset && kw.dataset.record_count)} 篇定向采集的 arXiv 论文 · 按 UTC 发布月统计，每篇论文每月只计一次。${(kw.periods && kw.periods.coverage_note) || ""}${kw.periods && kw.periods.single_note ? " " + kw.periods.single_note : ""} 时间窗口完整仍不代表全量采集。`;
+        const covState = kw.periods && kw.periods.verified === true ? "覆盖已核验（渠道覆盖 + 日期口径审计）。" : "覆盖未核实（未附覆盖审计清单，仅按首尾时间窗口判断）。";
+        const rangeNote = `共 ${fmtNum(kw.dataset && kw.dataset.record_count)} 篇定向采集的 arXiv 论文 · 按 UTC 发布月统计，每篇论文每月只计一次。${covState}${(kw.periods && kw.periods.coverage_note) || ""}${kw.periods && kw.periods.single_note ? " " + kw.periods.single_note : ""} 时间窗口完整仍不代表全量采集。`;
         let cmpBody;
         if (!cmp.available) {
           cmpBody = `<div class="note warn" id="kw-denom-note" role="status"><strong>指标未知：</strong>${esc(cmp.reason || "所选范围在比较月份缺少有效分母。")} 不会按 0 计算或补造榜单。</div>
@@ -1094,7 +1222,7 @@
             ${cmpBody}
             <div id="kw-detail" class="kw-detail" aria-live="polite">${lookupDetailHtml()}</div>
             ${lookup?.supported && lookup.kind === "word" && kw.comparison.available
-              ? '<section id="kw-pairs" aria-label="词元共现"><button class="btn small" type="button" id="pair-load">分析这个词的共现关系</button></section>' : ""}
+              ? '<section id="kw-pairs" aria-label="词元共现"><button class="btn small" type="button" id="pair-load">分析这个词的共现关系与选题线索</button></section>' : ""}
             <div class="kw-manual" id="kw-manual">
               <h3 id="kw-manual-title">手动查词（阈值以下也可查）</h3>
               <form id="kw-manual-form" class="kw-manual-form" role="search" aria-labelledby="kw-manual-title">
@@ -1277,11 +1405,14 @@
      * ===================================================================== */
     if (view === "cross") {
       renderTopicCross(cross);
+    } else if (view === "time") {
+      PS.timeMachine.mount(main.querySelector("#an-panel-time"), cross, kwPayload, meta.dataset, rp);
     } else if (view === "keywords") {
       renderKeywordLab();
     } else if (view === "stats" && e6) {
-      const topicChart = PS.charts.chart("an-topics");
-      if (topicChart) {
+      function renderTopicChart() {
+        const topicChart = PS.charts.chart("an-topics", renderTopicChart);
+        if (!topicChart) return;
         const labels = entries.map((e) => `${PS.topicLabel(e.key)} (${e.key})`).reverse();
         const data = entries.map((e) => ({ value: e.count, itemStyle: { color: PS.topicColor(e.key) } })).reverse();
         const opt = PS.charts.baseOption();
@@ -1293,10 +1424,26 @@
           type: "bar", data, barMaxWidth: 26, itemStyle: { borderRadius: [0, 4, 4, 0] },
           label: { show: true, position: "right", color: PS.PALETTE.text, fontSize: 11.5, formatter: (p) => `${fmtNum(p.value)}（${total ? (p.value / total * 100).toFixed(1) + "%" : "—"}）` },
         }];
-        topicChart.setOption(opt, true);
+        // 手机横向空间有限，拆行显示篇数和比例，完整分类编号仍在提示框内。
+        const narrow = {
+          grid: { right: 60, left: 2 },
+          xAxis: { splitNumber: 2, axisLabel: { hideOverlap: true } },
+          yAxis: { axisLabel: { formatter: value => value.split(" (")[0].replace("AI 关键词", "AI\n关键词") } },
+          series: [{ label: { lineHeight: 15, formatter: p =>
+            fmtNum(p.value) + "\n" + (total ? (p.value / total * 100).toFixed(1) + "%" : "—") } }],
+        };
+        topicChart.setOption({ baseOption: opt, media: [
+          { query: { maxWidth: 450 }, option: narrow },
+          { option: {
+            grid: opt.grid, xAxis: { splitNumber: 5, axisLabel: { hideOverlap: true } },
+            yAxis: { axisLabel: { formatter: "{value}" } }, series: [{ label: opt.series[0].label }],
+          } },
+        ] }, true);
       }
 
-      function renderTrendChart() {
+      renderTopicChart();
+
+      function renderTrendChart(legend) {
         const el = document.getElementById("an-trend");
         const noteEl = document.getElementById("an-trend-note");
         const footEl = document.getElementById("an-trend-foot");
@@ -1325,12 +1472,18 @@
             noteEl.innerHTML = "";
           }
         }
-        const instance = PS.charts.chart("an-trend");
+        const instance = PS.charts.chart("an-trend", renderTrendChart);
         if (!instance) return;
         if (!periods.length) { el.setAttribute("aria-label", "暂无趋势数据"); return; }
         const opt = PS.charts.baseOption();
         opt.grid = { left: 8, right: 48, top: 36, bottom: 58, containLabel: true };
-        opt.legend = { bottom: 0, type: "scroll", textStyle: { color: PS.PALETTE.label, fontSize: 12 }, itemWidth: 14, itemHeight: 8 };
+        opt.legend = {
+          bottom: 0, type: "scroll", itemWidth: 14, itemHeight: 8,
+          selected: legend?.selected || {}, scrollDataIndex: legend?.scrollDataIndex || 0,
+          textStyle: { color: PS.PALETTE.label, fontSize: 12 },
+          pageTextStyle: { color: PS.PALETTE.label }, pageIconColor: PS.PALETTE.blue,
+          inactiveColor: PS.PALETTE.axis, pageIconInactiveColor: PS.PALETTE.axis,
+        };
         opt.xAxis = PS.charts.categoryAxis(labels);
         opt.tooltip.formatter = (params) => {
           if (!params || !params.length) return "";
@@ -1347,7 +1500,8 @@
         if (includeAll) {
           chartSeries.push({
             name: "全部论文", type: "bar", data: periods.map((p) => valOf("all", p)), yAxisIndex: 1,
-            barMaxWidth: 26, itemStyle: { color: PS.PALETTE.allBar, opacity: 0.55, borderRadius: [3, 3, 0, 0] }, z: 1,
+            barMaxWidth: 26, itemStyle: { color: PS.PALETTE.allBarEdge, borderWidth: 1,
+              borderColor: PS.PALETTE.edge, borderRadius: [3, 3, 0, 0] }, z: 1,
           });
         }
         for (const topicKey of PS.TOPIC_ORDER) {
@@ -1356,7 +1510,7 @@
           chartSeries.push({
             name: `${PS.topicLabel(topicKey)} (${topicKey})`, type: "line", data: periods.map((p) => valOf(topicKey, p)),
             connectNulls: false, symbol: "circle", symbolSize: 6,
-            itemStyle: { color, borderColor: "#ffffff", borderWidth: 1.5 }, lineStyle: { color, width: 2.2 }, z: 3,
+            itemStyle: { color, borderColor: PS.PALETTE.paper, borderWidth: 1.5 }, lineStyle: { color, width: 2.2 }, z: 3,
           });
         }
         const topicAxis = PS.charts.valueAxis({ name: "主题记录数", min: 0, nameTextStyle: { color: PS.PALETTE.label, fontSize: 11 } });
@@ -1378,13 +1532,19 @@
           .filter((i) => i.keyword && i.count != null)
           .slice(0, PS.state.keywords.top_k)
           .reverse();
-        const instance = PS.charts.chart("an-keywords");
+        // 为每个词留一行，避免 Top-k 增大时数值相互覆盖。
+        el.style.minHeight = (48 + 21 * items.length) + "px";
+        const instance = PS.charts.chart("an-keywords", renderKeywordChart);
         if (!instance) return;
         const color = scope === "title" ? PS.PALETTE.cyan : PS.PALETTE.purple;
         const opt = PS.charts.baseOption();
         opt.grid = { left: 8, right: 64, top: 16, bottom: 8, containLabel: true };
-        opt.xAxis = PS.charts.valueAxis({});
-        opt.yAxis = PS.charts.categoryAxis(items.map((i) => i.keyword), { axisLabel: { color: PS.PALETTE.text, fontSize: 12 } });
+        opt.xAxis = PS.charts.valueAxis({ axisLabel: {
+          color: PS.PALETTE.label, fontSize: 12, hideOverlap: true, formatter: fmtNum,
+        } });
+        opt.yAxis = PS.charts.categoryAxis(items.map((i) => i.keyword), {
+          axisLabel: { color: PS.PALETTE.text, fontSize: 12, width: 88, overflow: "truncate", interval: 0 },
+        });
         opt.tooltip.valueFormatter = (v) => fmtNum(v);
         opt.series = [{
           type: "bar", data: items.map((i) => i.count), barMaxWidth: 18, itemStyle: { color, borderRadius: [0, 4, 4, 0] },

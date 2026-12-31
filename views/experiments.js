@@ -29,6 +29,13 @@
       `<tr><th scope="row">${esc(first)}</th>${rest.map(v => `<td>${esc(v ?? "—")}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
   }
 
+  function pairedNote(d) {
+    if (!d.paired || !d.design) return "本次未记录配对区间，无法据此判断耗时差异是否稳定。";
+    const {median,low,high} = d.paired;
+    return `同轮差值（增量 − 全量）的中位数为 ${num(median)} s，95% Bootstrap 区间为 ${num(low)} 至 ${num(high)} s。` +
+      (low<=0 && high>=0 ? "区间包含 0，无法判断哪条路径稳定更快。" : "区间仅描述本机这些轮次的波动。");
+  }
+
   function reportText(exp, d) {
     switch (exp) {
       case "E1": {
@@ -48,8 +55,8 @@
           "修复计数与保留计数可重叠。字段存在不代表内容正确。此处只统计该次清洗输出。");
       case "E3": {
         const base = d.stats.no_batching;
-        const others = d.groups.filter(g => g !== "no_batching").map(g => d.stats[g].peak_memory_mib.median);
-        const range = base && others.length
+        const others = d.groups.filter(g => g !== "no_batching").map(g => d.stats[g].peak_memory_mib?.median);
+        const range = base?.peak_memory_mib && others.length && others.every(Number.isFinite)
           ? `无分批峰值中位 ${num(base.peak_memory_mib.median)} MiB，分批为 ${num(Math.min(...others))}–${num(Math.max(...others))} MiB。`
           : `测量 ${d.groups.length} 个配置，缺少完整的分批与无分批对照。`;
         return body(rqBlock("批大小如何影响内存、CPU 时间和吞吐量？"),
@@ -68,16 +75,16 @@
           `增量${diff > 0 ? "多用" : "少用"} ${num(Math.abs(diff))} s${full > 0 ? `（${pct(Math.abs(diff)/full)}）` : ""}${diff > 0 ? "，未获得耗时优势" : ""}`;
         const s = d.data_scale;
         return body(rqBlock("复用已有的 D0 清洗结果时，增量与全量的成本和输出有何差异？"),
-          conclusionBlock(d.consistent ? `全量中位 ${num(full)} s，增量中位 ${num(inc)} s。${delta}。${d.repeats} 轮中有 ${faster} 轮增量更快。各轮输出逐记录、逐字段一致。` :
+          conclusionBlock(d.consistent ? `全量中位 ${num(full)} s，增量中位 ${num(inc)} s。按两组中位数之差，${delta}。${d.repeats} 轮中有 ${faster} 轮增量更快。各轮输出逐记录、逐字段一致。${pairedNote(d)}` :
             "两路径输出不一致，请核对逐轮差异，暂停性能结论。"),
           `<p>按发布时间切分于 <code>${esc(d.t0)}</code>。共 ${num(s.total_records)} 条，历史 D0 ${num(s.d0_records)} 条，新增窗口 D1 ${num(s.d1_records)} 条（${share(s.d1_records,s.total_records)}），其中时间未定 ${num(s.undetermined_records)} 条。读取错误 ${num(s.read_errors)} 条。</p>` +
           table(["轮次", "全量输出", "增量输出", "缺失", "新增", "字段差异", "一致性"], d.comparisons.map(c =>
             [c.repeat, num(c.left_records), num(c.right_records), c.missing_in_right, c.added_in_right, c.changed_fields, verdict(c.consistent)])),
-          `${d.design ? "各轮交替安排全量和增量的先后次序" : "每轮先全量清洗，再清洗 D1 并合并"}，排除 D0 首次清洗（未跟踪内存，参考 ${num(d.d0_seconds)} s）。按 paper_id 检查唯一性与字段，行序可使文件摘要不同。本次离线切分不代表网络增量采集成本。`);
+          `${d.design ? "按区组随机安排全量和增量的先后次序" : "每轮先全量清洗，再清洗 D1 并合并"}，排除 D0 首次清洗（未跟踪内存，参考 ${num(d.d0_seconds)} s）。按 paper_id 检查唯一性与字段，行序可使文件摘要不同。本次离线切分不代表网络增量采集成本。`);
       }
       case "E5":
         return body(rqBlock("安全测试、加解密往返与 Git 排除检查结果如何？"),
-          conclusionBlock(`安全测试套件 ${num(d.passed)} passed / ${num(d.failed)} failed，往返摘要校验${verdict(d.digest_match)}，Git 排除检查${verdict(d.git_pass)}。`),
+          conclusionBlock(`安全测试套件 ${num(d.passed)} passed / ${num(d.failed)} failed${d.other ? "，跳过或预期失败 " + num(d.other) + " 项" : ""}，往返摘要校验${verdict(d.digest_match)}，Git 排除检查${verdict(d.git_pass)}。`),
           table(["测量项", "记录值"], [
             ["输入字节数", num(d.smoke.source_size_bytes)], ["加解密冒烟耗时 (s)", num(d.smoke.elapsed_seconds)],
             ["PBKDF2 迭代次数", num(d.smoke.iterations)], ["微基准样本数", num(d.micro.samples)],
@@ -128,7 +135,7 @@
 
   function benchmark(d) {
     const available = Object.keys(units).filter(k => d.stats[d.groups[0]][k]);
-    const initial = d.stats.full_path ? "duration_seconds" : "peak_memory_mib";
+    const initial = !d.stats.full_path && available.includes("peak_memory_mib") ? "peak_memory_mib" : "duration_seconds";
     return `<section class="card">
       <div class="card-title-row"><h2>性能对照 · 中位数</h2><div class="bench-actions">${available.map(k =>
         `<button class="btn small" data-measure="${k}" aria-pressed="${k===initial}">${units[k]}</button>`).join("")}</div></div>
@@ -161,7 +168,7 @@
     return `<div class="grid cols-2 bench-index">${["E3","E4","E1","E2","E5","E6"].map(exp => {
       const runs = history[exp] || [];
       const r = runs[0], d = r?.detail;
-      const metric = exp === "E3" ? "peak_memory_mib" : "duration_seconds";
+      const metric = exp === "E3" && d?.stats?.[d.groups[0]].peak_memory_mib ? "peak_memory_mib" : "duration_seconds";
       const preview = d?.stats ? `<div class="card-sub">${units[metric]} · 中位数 · 每组 ${d.repeats} 轮${d.samples[0].peak_memory_mib != null ? " · 已启用内存跟踪" : ""}</div>${bars(d,metric)}` : "";
       return `<section class="card exp-card">
         <div class="card-title-row"><h2><span>${exp}</span> ${names[exp]}</h2>
@@ -187,6 +194,208 @@
     save(`PaperScope-${r.run}.csv`, "text/csv;charset=utf-8", "\uFEFF" + rows.map(line=>line.join(",")).join("\r\n"));
   }
 
+  const scenarios = [
+    ["normal", "正常读取", "使用加密时的密钥和逻辑文件名，核对还原文件与原文件的 SHA-256。"],
+    ["wrong_key", "错误密钥", "文件保持原样，改用另一份随机密钥读取。"],
+    ["ciphertext", "密文篡改", "保留原密钥和认证标签，只翻转密文正文中的一位。"],
+    ["tag", "标签篡改", "保留原密钥和密文正文，只翻转认证标签中的一位。"],
+  ];
+
+  function authReplay(d) {
+    if (!d.file_auth_cases)
+      return '<p class="note">这次运行没有逐项文件认证记录。可在运行历史中选择含认证演示的记录。</p>';
+    const source = d.same_snapshot === true ? "当前快照" : d.same_snapshot === false ? "其他快照" : "快照未核验";
+    return `<section id="auth-replay" class="card replay">
+      <div class="card-title-row"><h2>文件认证 · AES-256-GCM 实测回放</h2>
+        <a class="btn small" href="${href("E4")}">对照两条处理路径</a></div>
+      <p>清洗文件（${source}）· ${num(d.smoke.source_size_bytes)} 字节，加解密前后摘要校验${verdict(d.digest_match)}。</p>
+      <h3>切换人工样例，查看认证结果</h3>
+      <div class="bench-actions" role="group" aria-label="文件认证场景">${scenarios.map(([key,label]) =>
+        `<button class="btn small" data-auth="${key}" aria-pressed="${key==="normal"}">${label}</button>`).join("")}</div>
+      <div class="replay-output" aria-live="polite"></div>
+      <p class="card-foot">每项在独立临时目录使用一次性密钥。先写临时文件，认证通过后才生成目标文件。失败原因由实验条件给出，单凭认证失败无法区分密钥错误与文件改动。此处只回放脱敏记录。</p>
+    </section>`;
+  }
+
+  function mountAuth(host, cases) {
+    const buttons = host.querySelectorAll("[data-auth]");
+    function show(i) {
+      const [key, , explanation] = scenarios[i];
+      const c = cases[key];
+      const normal = key === "normal";
+      buttons.forEach((b,j)=>b.setAttribute("aria-pressed", String(i===j)));
+      const valid = c?.temp_clean === true && c.output_exists === normal &&
+        c.outcome === (normal ? "verified" : "invalid_tag") && c.digest_match === (normal ? true : null);
+      host.querySelector(".replay-output").innerHTML = !valid
+        ? '<p class="note warn">认证证据缺失或冲突，无法核对此项。</p>'
+        : `<p>${esc(explanation)}</p><div class="replay-values">
+          <div>文件认证<strong>${normal ? "认证通过" : "认证失败"}</strong>${normal ? "摘要一致" : "拒绝读取"}</div>
+          <div>目标文件<strong>${c.output_exists ? "已生成" : "未生成"}</strong>无临时文件残留</div>
+        </div>`;
+    }
+    buttons.forEach((b,i)=>b.onclick = ()=>show(i));
+    show(0);
+  }
+
+  function labNav(r) {
+    const link = (exp,text)=>exp===r.exp
+      ? `<span aria-current="page">${text}</span>` : `<a class="btn small" href="${href(exp)}">${text}</a>`;
+    const ledger = PS.router.buildHash("pipeline",{run:r.run});
+    return `<nav class="bench-actions lab-nav" aria-label="流水线对照">
+      <strong>流水线对照</strong>${link("E3","E3 批大小")}${link("E4","E4 逐轮回放")}
+      <a href="${esc(ledger)}">核对本次运行台账 →</a></nav>`;
+  }
+
+  const batchKeys = ["throughput_records_per_second","duration_seconds","peak_memory_mib"];
+  const measured = v=>Number.isFinite(v) ? num(v) : "未测";
+  function batchSizes(d) {
+    return d.groups.filter(g=>/^[1-9]\d*$/.test(g) && d.stats[g]).sort((a,b)=>Number(a)-Number(b));
+  }
+  function batchLab(d) {
+    const sizes = batchSizes(d), c = d.batch_counts;
+    const counts = c ? `输入 ${num(c.input_records)} 条 · 读取错误 ${num(c.error_records)} · 无效 ${num(c.invalid_records)} · 有效 ${num(c.valid_records)} · 重复 ${num(c.duplicate_records)} · 输出 ${num(c.output_records)} 条`
+      : "输入与清洗分项未测或各轮记录不完整，请查阅原记录。";
+    const row = g=>`<tr data-batch="${g}"><th scope="row">${label(g)}</th>${batchKeys.map(k=>`<td>${measured(d.stats[g][k]?.median)}</td>`).join("")}</tr>`;
+    return `<section class="card replay" id="batch-lab">
+      <h2>批大小与处理成本</h2>
+      <p>${counts}</p>
+      <p class="card-sub">每档 ${num(d.repeats)} 轮 · 以下均为实测中位数。墙钟计入读写，吞吐量按各轮输出条数除以耗时统计。内存为 Python 分配峰值。</p>
+      ${sizes.length ? `<label class="batch-label" for="batch-slider">每批 <output id="batch-size"></output> 条</label>
+        <input type="range" id="batch-slider" min="0" max="${sizes.length-1}" step="1" value="0" ${sizes.length<2?"disabled":""}>
+        <div class="batch-ticks">${sizes.map((g,i)=>`<button data-size="${i}">${num(g)}</button>`).join("")}</div>
+        <div id="batch-readout" class="replay-values" aria-live="polite"></div>` : "<p>本次没有实测分批档位。</p>"}
+      <div class="table-wrap"><table class="data-table"><thead><tr><th>每批条数</th><th>吞吐量 <span>(条/s)</span></th><th>耗时 <span>(s)</span></th><th>峰值 <span>(MiB)</span></th></tr></thead>
+        <tbody>${sizes.map(row).join("")}</tbody>${d.stats.no_batching ? `<tfoot>${row("no_batching")}</tfoot>` : ""}</table></div>
+      <p class="card-foot">${d.stats.no_batching?"无分批单列为基线。":"本次未测无分批基线。"}${d.consistent?"所有正式轮次输出条数与摘要一致。":"输出不一致，暂停性能结论。"}</p>
+    </section>`;
+  }
+  function mountBatch(host,d) {
+    const sizes = batchSizes(d);
+    if (!sizes.length) return;
+    const slider = host.querySelector("#batch-slider");
+    function show(index) {
+      const g = sizes[index];
+      slider.value = index;
+      slider.setAttribute("aria-valuetext",num(g)+" 条");
+      host.querySelector("#batch-size").textContent = num(g);
+      host.querySelectorAll("[data-size]").forEach(btn=>btn.setAttribute("aria-pressed",String(+btn.dataset.size===index)));
+      host.querySelectorAll("[data-batch]").forEach(row=>row.classList.toggle("selected",row.dataset.batch===g));
+      host.querySelector("#batch-readout").innerHTML = batchKeys.map(k=>{
+        const v = d.stats[g][k]?.median, base = d.stats.no_batching?.[k]?.median;
+        const change = d.consistent && base>0 && Number.isFinite(v)
+          ? "较无分批 "+(v>base?"+":"")+pct((v-base)/base,2) : "";
+        return `<div>${units[k]}<strong>${measured(v)}</strong>${change}</div>`;
+      }).join("");
+    }
+    slider.oninput = ()=>show(+slider.value);
+    host.querySelectorAll("[data-size]").forEach(btn=>btn.onclick=()=>show(+btn.dataset.size));
+    show(0);
+  }
+
+  const stageNames = ["切分输入","清洗去重","生成输出","一致性核对"];
+  function stages(d,c,full,inc) {
+    const s=d.data_scale, f=d.flow;
+    const counts = (n,unit=" 条")=>Number.isSafeInteger(n) ? num(n)+unit : "未测";
+    const output = n=>`输出 ${counts(n)}`;
+    return [
+      [`历史 D0 ${counts(s.d0_records)} + 新窗口 D1 ${counts(s.d1_records)}，共 ${counts(s.total_records)}`,`复用 D0 清洗结果 ${counts(f?.base)}，读取 D1 原始记录 ${counts(s.d1_records)}`],
+      [`重洗全部记录，无效 ${counts(f?.invalid)}，重复 ${counts(f?.full_duplicates)}`,`仅清洗 D1，保留 ${counts(f?.delta)} 参与合并`],
+      [output(full.output_records),`新增 ${counts(f?.added)}，更新 ${counts(f?.updated)}，重复 ${counts(f?.duplicates)}。${output(inc.output_records)}`],
+      [`按 paper_id 核对 ${counts(c.left_records)}，作为对照`,`逐字段核对${verdict(c.consistent)}，缺失 ${counts(c.missing_in_right)}，新增 ${counts(c.added_in_right)}，差异 ${counts(c.changed_fields," 个字段")}`],
+    ];
+  }
+  function processPlayer(host) {
+    const root = host.querySelector("#lab-process");
+    const [prev,play,next,restart] = root.querySelectorAll("button");
+    const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
+    let timer = null, step = 0, frames, repeat;
+    const last = stageNames.length-1;
+    function paint() {
+      prev.disabled = step===0;
+      next.disabled = step===last;
+      play.disabled = step===last || motion.matches;
+      play.textContent = timer===null ? "播放" : "暂停";
+      root.querySelector("small").textContent = motion.matches
+        ? "已开启减少动效，使用单步查看。" : "动画节奏仅用于讲解，与实测耗时无关。";
+      root.style.setProperty("--stage",step);
+      root.querySelectorAll("li").forEach((li,i)=>li.setAttribute("aria-current",i===step?"step":"false"));
+      root.querySelector(".lab-frame").innerHTML = `<strong>第 ${repeat} 轮 · ${stageNames[step]}</strong>
+        ${frames[step].map((text,i)=>`<div><span>${i?"增量":"全量"}</span>${text}</div>`).join("")}`;
+    }
+    function stop() { clearInterval(timer); timer=null; }
+    function move(to) { stop(); step=to; paint(); }
+    function start() {
+      if (!motion.matches && step<last) timer=setInterval(()=>{
+        if (!root.isConnected || document.hidden || motion.matches) return move(step);
+        if (++step===last) stop();
+        paint();
+      },2200);
+      paint();
+    }
+    prev.onclick = ()=>move(step-1);
+    next.onclick = ()=>move(step+1);
+    play.onclick = ()=>timer===null ? start() : move(step);
+    restart.onclick = ()=>{stop(); step=0; start();};
+    const life = new AbortController();
+    const pause = ()=>{if (frames) move(step);};
+    motion.addEventListener("change",pause,{signal:life.signal});
+    document.addEventListener("visibilitychange",pause,{signal:life.signal});
+    PS.router.onCleanup(()=>{stop();life.abort();});
+    return (round,data)=>{
+      stop();
+      root.hidden = !data;
+      repeat = round;
+      frames = data;
+      if (frames) move(0);
+    };
+  }
+
+  function roundReplay(r) {
+    const d = r.detail;
+    return `<section id="round-replay" class="card replay">
+      <div class="card-title-row"><h2>E4 逐轮对照 · 历史运行</h2>
+        <div class="bench-actions"><a class="btn small" href="#/pipeline">回看增量合并</a>
+        <a class="btn small" href="${href("E5")}">查看文件认证</a></div></div>
+      <p>实验输入 ${num(d.data_scale.total_records)} 条原始记录，按发布时间离线切分。当前快照有 ${num(PS.meta?.dataset?.record_count)} 篇去重论文。回放只读取所选运行，不用当前快照重新计时。</p>
+      <div class="replay-controls"></div>
+      ${d.flow ? `<div id="lab-process" hidden>
+        <ol>${stageNames.map(s=>`<li>${s}</li>`).join("")}</ol>
+        <div aria-live="polite" class="lab-frame"></div>
+        <div class="bench-actions"><button class="btn small">上一步</button>
+          <button class="btn small primary">播放</button><button class="btn small">下一步</button>
+          <button class="btn small">重播</button></div>
+        <small></small></div>` : '<p class="note neutral">阶段计数未测，仅展示逐轮结果。</p>'}
+      <div class="replay-output" aria-live="polite"></div>
+      <p class="card-foot">全量重新清洗 D0 和 D1。增量复用 D0，只清洗 D1 再合并，未计入首次清洗 D0 的时间。单轮耗时有波动，请结合下方全部轮次判断。</p>
+    </section>`;
+  }
+
+  function mountRounds(host,d) {
+    // 按路径和轮次配对，不能假定计时表的第一行固定为全量。
+    const groups = new Map(d.samples.map(s=>[s.group+":"+s.repeat,s]));
+    const update = d.flow ? processPlayer(host) : null;
+    PS.ui.replay(host, d.comparisons.map(c=>`第 ${c.repeat} / ${d.repeats} 轮`), i=>{
+      update?.(null,null);
+      const c = d.comparisons[i];
+      const full = groups.get("full_path:"+c.repeat), inc = groups.get("incremental_path:"+c.repeat);
+      if (!full || !inc || full.output_records!==c.left_records || inc.output_records!==c.right_records)
+        throw Error("逐轮测量与一致性报告不匹配。");
+      update?.(c.repeat,stages(d,c,full,inc));
+      const order = d.design?.rounds[i];
+      const f = d.flow, scale = d.data_scale;
+      const path = (name,s,steps)=>`<div>${name} · 墙钟耗时<strong>${num(s.duration_seconds)} s</strong>${steps}输出 ${num(s.output_records)} 条<br>分配峰值 ${s.peak_memory_mib==null?"未测":num(s.peak_memory_mib)+" MiB"}</div>`;
+      const fullSteps = f ? `重洗 D0 和 D1 共 ${num(scale.total_records)} 条<br>无效 ${num(f.invalid)} · 去重 ${num(f.full_duplicates)}<br>` : "";
+      const incSteps = f ? `复用 D0 已清洗的 ${num(f.base)} 条<br>D1 清洗 ${num(scale.d1_records)} 条，${num(f.delta)} 条参与合并<br>` : "";
+      const diff = inc.duration_seconds - full.duration_seconds;
+      return `<p>第 ${num(c.repeat)} 轮 · ${order ? "执行顺序 "+esc(order.map(label).join(" → ")) : "执行顺序见该次运行记录"}</p>
+        <div class="replay-values">${path("全量",full,fullSteps)}${path("增量",inc,incSteps)}</div>
+        ${f ? `<p>增量合并 · 新增 ${num(f.added)} · 更新 ${num(f.updated)} · 重复 ${num(f.duplicates)}</p>` : ""}
+        ${d.consistent && c.consistent ? `<p>本轮耗时差（增量 − 全量）<b>${diff>0 ? "+" : ""}${num(diff)} s</b></p>` : ""}
+        <p>逐记录、逐字段核对 ${PS.checkMark(c.consistent)} · 缺失 ${num(c.missing_in_right)} · 新增 ${num(c.added_in_right)} · 字段差异 ${num(c.changed_fields)}</p>
+        ${!d.consistent || !c.consistent ? '<p class="note warn">输出未通过全部核对，暂停性能结论。</p>' : ""}`;
+    });
+  }
+
   function detail(main, exp, runs, run) {
     const r = run ? runs.find(item=>item.run===run) : runs[0];
     if (!r) {
@@ -202,12 +411,16 @@
       <button class="btn primary" id="bench-json">${PS.icon("download",16)} 导出报告 JSON</button></div></div>`;
     const nature = r.data_nature && r.data_nature !== "real_arxiv_api"
       ? `<p class="note warn">输入标记 ${esc(r.data_nature)}，请单独解读。</p>` : "";
-    main.insertAdjacentHTML("beforeend", `<div class="bench-detail">${controls}${nature}
+    main.insertAdjacentHTML("beforeend", `<div class="bench-detail">${["E3","E4"].includes(exp)?labNav(r):""}${controls}${nature}
       ${!d ? `<p class="note warn">${states[r.status]}，本次运行不提供实测结论。请选择其他记录。</p>` :
-        `<section class="card exp-card">${info.question.html}${info.conclusion.html}
+        `${exp==="E3" ? batchLab(d) : exp==="E4" ? roundReplay(r) : exp==="E5" ? authReplay(d) : ""}
+        <section class="card exp-card">${info.question.html}${info.conclusion.html}
           <div class="bench-body">${info.content}</div><p class="card-foot">${esc(info.note)}</p></section>
         ${d.stats ? benchmark(d) : ""}`}
       ${metadata(r)}</div>`);
+    if (exp==="E3" && d) mountBatch(main.querySelector("#batch-lab"),d);
+    if (exp==="E4" && d) mountRounds(main.querySelector("#round-replay"),d);
+    if (exp==="E5" && d?.file_auth_cases) mountAuth(main.querySelector("#auth-replay"),d.file_auth_cases);
     main.querySelector("#bench-history").onchange = ev => {
       location.hash = PS.router.buildHash("experiments", {exp,run:ev.target.value});
     };
@@ -248,11 +461,18 @@
     const invalid = issues.length || (params.run && !exp);
     main.innerHTML = PS.ui.pageHeader({
       eyebrow: "数据与方法 · EXPERIMENTS", title: exp ? `${exp} ${names[exp]}` : "实验中心",
-      subtitle: exp ? "按运行目录查看实验条件、结果与可复现证据。" : "先看批处理和增量更新的性能，再按运行记录查阅六组实验。",
-      actions: (exp === "E5" ? '<a class="btn" href="#/governance">数据治理</a>' : "")
+      subtitle: exp === "E5" ? "先在浏览器里验证一条样例，再看下方 Python 文件实验的运行记录。"
+        : exp ? "按运行目录查看实验条件、结果与可复现证据。" : "选择实测批大小，逐步回放全量与增量处理，或切换文件认证场景。",
+      actions: (!exp && !invalid && data?.history ? `<a class="btn" href="${href("E4")}">流水线对照</a><a class="btn primary" href="${href("E5")}">文件认证</a>` : "")
+        + (exp === "E5" ? '<a class="btn" href="#/governance">数据治理</a>' : "")
         + (exp || invalid ? '<a class="btn" href="#/experiments">← 全部实验</a>' : ""),
-      caliber: "单机 Python 实验 · 各卡采用各自最新目录，历史输入规模与测量工具可能不同，请在同次运行内比较。",
+      caliber: exp === "E5" ? "运行历史与报告导出仅包含单机 Python 实验记录。切换运行会清除浏览器演示。"
+        : "单机 Python 实验 · 各卡采用各自最新目录，历史输入规模与测量工具可能不同，请在同次运行内比较。",
     });
+    if (!invalid && exp === "E5") {
+      main.insertAdjacentHTML("beforeend", '<section id="security-lab" class="card" aria-label="安全实验室"></section>');
+      PS.mountSecurityLab(main.querySelector("#security-lab"));
+    }
     if (invalid) main.insertAdjacentHTML("beforeend", `<p class="note warn">实验链接参数无效，请返回全部实验重新选择。</p>`);
     else if (!data?.history) main.insertAdjacentHTML("beforeend", legacy(data));
     else if (exp) detail(main,exp,data.history[exp] || [],params.run);

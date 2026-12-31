@@ -323,6 +323,39 @@
     };
   }
 
+  function mountMerges(host, runs, selected) {
+    // 台账按开始时间倒序返回。只回放有真实采集标记的已完成批次。
+    const batches = runs.filter(r=>r.stage==="incremental" && r.status==="completed" &&
+      ["real_arxiv_api","real_arxiv_oai_pmh"].includes(r.data_nature) && r.started_at).reverse();
+    if (!batches.length) {
+      host.querySelector(".replay-output").textContent = "暂无可回放的真实合并批次，请在运行记录中核对数据性质、状态和时间。";
+      return;
+    }
+    const selectedIndex = batches.findIndex(r=>r.run_id===selected);
+    PS.ui.replay(host, batches.map((r,i)=>`${i+1} / ${batches.length} · ${r.run_id}`), async i=>{
+      const batch = batches[i], id = batch.run_id;
+      const r = await PS.api("/api/pipeline/runs/"+encodeURIComponent(id));
+      if (["run_id","started_at","data_nature","status","stage"].some(k=>r[k]!==batch[k]))
+        throw Error("批次与台账不符，请刷新运行档案。");
+      const {counts:c, checks:v, parameters:w} = r;
+      const count = k => fmtUnknown(c[k]);
+      const check = k => `<span>${esc(checks[k])} ${PS.checkMark(v[k])}</span>`;
+      return `<div class="log-heading"><b>${stamp(r.started_at)} UTC · ${duration(r)}</b>
+          <a href="${esc(link({run:id}))}">核对该批来源与检查</a></div>
+        <div class="replay-values">
+          <div>基线论文<strong>${count("base_records")}</strong></div>
+          <div>增量输入<strong>${count("delta_input_records")}</strong></div>
+          <div>其中新增<strong>${count("new_records")}</strong></div>
+          <div>合并输出<strong>${count("final_records")}</strong></div>
+        </div>
+        <p>有效 ${count("delta_valid_records")} · 无效 ${count("delta_invalid_records")} · 读取错误 ${count("delta_error_records")}。
+          有效记录中，批内重复 ${count("delta_dedup_duplicates")}，更新 ${count("updated_records")}，合并重复 ${count("merge_duplicate_records")}。只有新增会增加论文数。</p>
+        <div class="replay-checks">${["delta","events","merge","merge_csv","paper_id_unique"].map(check).join("")}</div>
+        ${r.warnings.map(warning=>`<p class="note warn">${esc(warning)}</p>`).join("")}
+        <p class="card-foot">合并水位（${esc(w.field || "字段缺失")}） ${timeRange(w.before,w.after)}。计数核对不能证明文件相同，输出摘要见<a href="#/governance">数据治理</a>。</p>`;
+    }, Math.max(0,selectedIndex));
+  }
+
   function table(rows, params) {
     return `<table class="data-table log-table"><thead><tr><th>阶段与运行编号</th><th>状态</th><th>开始时间 · UTC</th>
       <th>耗时</th><th>关键指标</th><th>来源文件</th></tr></thead><tbody>
@@ -405,6 +438,12 @@
       <div class="lib-ops"><button class="btn small" id="flow-check" ${!data.runs.length?"disabled":""}>${PS.STATIC?"检查发布更新":"刷新运行档案"}</button>
         <span class="muted" role="status" id="flow-check-result">${PS.STATIC?"仅检查已发布的快照，不连接采集进程。":"重新读取落盘记录，10 秒内复用检查结果。论文与治理保持启动快照。"}</span></div>
       ${overview(status)}
+      <section id="merge-replay" class="card replay">
+        <div class="card-title-row"><h2>增量合并回放 · 历史运行</h2>
+          <a class="btn small" href="#/experiments?exp=E4">查看 E4 逐轮对照 →</a></div>
+        <p class="card-sub">按开始时间回放已完成的真实批次，独立于下方筛选。部分运行复用了相同基线或输入，新增量不能跨批累加。当前快照 ${fmtUnknown(status.freshness.record_count)} 篇。</p>
+        <div class="replay-controls"></div><div class="replay-output" aria-live="polite"></div>
+      </section>
       <section class="card" id="flow" aria-label="运行链路"></section>
       <section class="card log-history"><div class="card-title-row">
       <div><h2>运行记录 <span class="meta">${rows.length} / ${status.total}</span></h2>
@@ -418,6 +457,7 @@
       <dialog class="log-dialog" aria-labelledby="log-title">
         <form method="dialog"><h2 id="log-title">运行详情</h2><button class="btn small" autofocus>关闭</button></form>
         <div class="log-content"></div></dialog>`;
+    mountMerges(main.querySelector("#merge-replay"),data.runs,params.run);
     mountFlow(main,status,data.runs,params,token);
     bind(main, token, params);
   };

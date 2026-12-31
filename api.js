@@ -78,7 +78,12 @@
     return typeof crypto !== "undefined" && !!crypto && !!crypto.subtle
       && typeof crypto.subtle.digest === "function";
   }
+  // 学院版离线打包 js-sha256。无任何校验器时维持原拒绝策略。
+  function canHash() {
+    return hasSubtleCrypto() || typeof window.sha256 === "function";
+  }
   async function sha256Hex(buffer) {
+    if (!hasSubtleCrypto()) return window.sha256(new Uint8Array(buffer));
     const digest = await crypto.subtle.digest("SHA-256", buffer);
     return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
   }
@@ -169,7 +174,7 @@
     if (buffer.byteLength !== entry.bytes) {
       throw staticIntegrityError(`${label} 的文件大小与构建清单不一致（期望 ${entry.bytes} 字节，实际 ${buffer.byteLength} 字节）：文件被截断、损坏或来自另一构建版本，已拒绝使用（不渲染错位结果）。`, "size_mismatch");
     }
-    if (!hasSubtleCrypto()) {
+    if (!canHash()) {
       if (requireIntegrity || !allowNoSubtle) {
         throw staticIntegrityError(`当前浏览器环境无法计算 SHA-256（crypto.subtle 不可用，需 HTTPS 或 localhost/127.0.0.1 安全上下文），无法核验 ${label} 的完整性，已拒绝使用该文件。普通论文浏览仍可使用。`, "verify_unavailable");
       }
@@ -254,7 +259,7 @@
 
   // 仅在明确选择摘要检索后扫描。四路限并发，分块校验失败时拒绝整次查询。
   async function scanAbstracts(papers, options, visit) {
-    if (!STATIC_DATA.papersVerified || !hasSubtleCrypto()) throw new Error("摘要检索需要已核验的论文列表和 HTTPS 或本机环境。");
+    if (!STATIC_DATA.papersVerified || !canHash()) throw new Error("摘要检索需要通过 SHA-256 核验的论文列表。");
     const size=STATIC_DATA.chunkSize, total=Math.ceil(papers.length/size);
     let next=0, done=0, failed=false;
     const worker=async()=>{
@@ -407,7 +412,7 @@
   async function loadStaticKeywordIndex() {
     return onceStatic("keywordIndex", async () => {
       const bundle = await loadStaticBundle();
-      if (!hasSubtleCrypto()) {
+      if (!canHash()) {
         throw staticIntegrityError("当前浏览器环境无法计算 SHA-256（crypto.subtle 不可用，需 HTTPS 或 localhost/127.0.0.1 安全上下文），无法核验关键词命中索引与论文列表的完整性：已拒绝精确筛选与关键词分析；普通论文浏览仍可使用。", "verify_unavailable");
       }
       const papers = await loadStaticPapers();
@@ -444,8 +449,38 @@
       `  url = {https://arxiv.org/abs/${id}}\n}`;
   }
 
+  // 简报按周取数。静态站只读取通过清单核验的论文列表，课程版一次取一周的并集。
+  PS.briefingCitations = async function (period, groups, snap, signal) {
+    const {week, matched_ids: ids} = period;
+    let items;
+    if (STATIC_MODE) {
+      const papers = await loadStaticPapers();
+      if (!STATIC_DATA.papersVerified || STATIC_DATA.bundle.data_manifest?.binding?.dataset_sha256 !== snap ||
+          STATIC_DATA.paperPos.size !== papers.length) throw staticIntegrityError("论文快照无法核验。");
+      items = ids.map(id => papers[STATIC_DATA.paperPos.get(id)]);
+    } else {
+      const query = new URLSearchParams({week, groups, snap});
+      const result = await PS.api("/api/analysis/briefings/citations?" + query, {signal});
+      if (result?.sha256 !== snap || result.week !== week) throw staticError(409, "论文快照不一致。");
+      items = result.items;
+    }
+    signal.throwIfAborted();
+    if (!Array.isArray(items) || items.length !== ids.length) throw Error("论文条数不符。");
+    const present = value => typeof value === "string" && value.trim();
+    return items.map((record, i) => {
+      if (record?.paper_id !== ids[i] || !present(record.title) || !Array.isArray(record.authors) ||
+          !record.authors.length || !record.authors.every(present) ||
+          !/^\d{4}-/.test(record.published_at) || !present(record.arxiv_primary_category))
+        throw Error("论文编号或引用字段不完整。");
+      return staticBibtex(record);
+    });
+  };
+
   /** 静态组合筛选用：按 E6 规则分类表 + papers.json 的 genai_keywords 派生标记得到五组命中。 */
   const DEFAULT_TOPIC_CATEGORIES = ["cs.LG", "cs.CL", "cs.AI", "cs.CV"];
+  // 固定 LG、CL、AI、CV 位序，与动态查询 river_mask 一致。关键词不改变分组。
+  PS.riverMask = paper => DEFAULT_TOPIC_CATEGORIES.reduce((mask, key, i) =>
+    (paper.categories || []).includes(key) ? mask | (1 << i) : mask, 0);
   function staticTopicHits(paper, categories) {
     const cats = paper.categories || [];
     const hits = [];
@@ -475,6 +510,9 @@
     return { groups, mode };
   }
   function staticSearchPapers(papers, params, options = {}) {
+    const river = params.get("river_mask");
+    if (river !== null && !/^(?:[0-9]|1[0-5])$/.test(river)) throw new Error("无效的四分类组合");
+    const positions = river === null ? null : options.positions || new Map(papers.map((p, i) => [p.paper_id, i]));
     const query = (params.get("q") || "").trim().toLowerCase();
     const titleQuery = (params.get("title") || "").trim().toLowerCase();
     const author = (params.get("author") || "").trim().toLowerCase();
@@ -592,6 +630,8 @@
       const day = String(paper.published_at || "").slice(0, 10);
       if (dateFrom && day < dateFrom) return false;
       if (dateTo && day > dateTo) return false;
+      if (positions && (!paper.paper_id || positions.get(paper.paper_id) !== paperIndex ||
+          PS.riverMask(paper) !== Number(river))) return false;
       if (seed) {
         if (paper.paper_id === seed.paper_id) return false;
         const terms = [...new Set(PS.keywordChange.tokenizeText(paper.title))].filter(t => seedTerms.has(t)).sort();
@@ -682,10 +722,22 @@
     const bundle = await loadStaticBundle();
 
     if (route === "/api/meta") return bundle.meta || staticFallbackMeta(bundle);
+    if (route === "/api/analysis/hypothesis") {
+      const rel = "data/hypothesis.json";
+      if (bundle.hypothesis !== rel) throw staticError(404, "当前快照未收录经核实的实验样本。");
+      return onceStatic("hypothesis", async () => {
+        const {data} = await fetchVerifiedJson(rel, rel, {
+          requireIntegrity:true, allowNoSubtle:false, label:"实验室标题样本",
+        });
+        PS.hypothesis.validate(data, bundle.meta);
+        return data;
+      });
+    }
     if (route === "/api/analysis/briefings") {
-      const rel = "data/briefings.json";
-      if (bundle.briefings !== rel) throw staticError(404, "此静态包未收录科研周报，请重新构建。");
-      return onceStatic("briefings", async () => {
+      const key = params.get("index")==="1" ? "briefing_index" : "briefings";
+      const rel = "data/"+key+".json";
+      if (bundle[key] !== rel) throw staticError(404, key==="briefings" ? "此静态包未收录科研周报，请重新构建。" : "旧快照缺少定制简报索引，请查看原周报或重新构建。");
+      return onceStatic(key, async () => {
         const doc = (await fetchVerifiedJson(rel, rel, {requireIntegrity:true, label:"科研周报"})).data;
         const binding = bundle.data_manifest.binding;
         if (!binding || doc.sha256 !== binding.dataset_sha256 || doc.record_count !== binding.record_count ||
@@ -693,6 +745,23 @@
             doc.rule?.source !== binding.rule_source) throw staticIntegrityError("周报与当前数据或主题规则不一致。");
         return doc;
       });
+    }
+    const shard = route.match(/^\/api\/analysis\/neighbors\/(catalog|(?:near|titles)-\d+)\.json$/);
+    if (shard) {
+      if (bundle.neighbors !== "data/neighbors/catalog.json")
+        throw staticError(404, "此快照未收录近邻目录。");
+      const rel = "data/neighbors/" + shard[1] + ".json";
+      const {data} = await fetchVerifiedJson(rel, rel, {requireIntegrity:true, label:"簇目录或近邻分片"});
+      if (shard[1] === "catalog") {
+        const b = data.binding, m = bundle.data_manifest.binding;
+        if (!b || !m || b.dataset !== m.dataset_sha256 || b.order !== m.paper_order ||
+            b.semantic !== manifestEntry(bundle,"data/semantic.json").entry?.sha256 ||
+            b.order !== await sha256Hex(new TextEncoder().encode(JSON.stringify(data.ids))) ||
+            Object.entries(data.files).some(([name,sha]) =>
+              manifestEntry(bundle,"data/neighbors/"+name).entry?.sha256 !== sha))
+          throw staticIntegrityError("近邻目录与当前快照、论文顺序或语义索引不一致。");
+      }
+      return data;
     }
     if (route === "/api/analysis/semantic") {
       const rel = "data/semantic.json";
@@ -831,7 +900,13 @@
         const query=(params.get("q")||"").trim().toLowerCase();
         const hits = query && params.get("include_abstract")==="1" ? await abstractHits(papers,query,options) : null;
         const blankAbstracts=params.get("missing_field")==="abstract" ? await abstractHits(papers,null,options) : null;
-        return staticSearchPapers(papers, params, { categories: rule && rule.categories, keywordIndex, bundle, abstractHits:hits, blankAbstracts });
+        const result = staticSearchPapers(papers, params, { categories: rule && rule.categories, keywordIndex, bundle,
+          positions: STATIC_DATA.paperPos, abstractHits:hits, blankAbstracts });
+        if ((params.has("river_mask") || (params.has("groups") && STATIC_DATA.papersVerified)) && typeof result !== "string") {
+          if (!STATIC_DATA.papersVerified) throw new Error("论文列表未通过完整性核验，无法核对分类。");
+          result.dataset_sha256 = meta.dataset?.sha256;
+        }
+        return result;
       } catch (err) {
         if (keywordIndex && err && (err.code === "keyword_index_corrupt" || err.code === "keyword_index_mismatch")) {
           STATIC_DATA.keywordIndex = null; // 损坏/不匹配的索引不保留缓存，允许重试重新核验
@@ -907,7 +982,7 @@
     const epoch = PS.identity.epoch, seq = ++stateRequest;
     const caps = (PS.meta && PS.meta.capabilities) || {};
     if (STATIC_MODE && PS.localLibrary?.supported()) {
-      PS.localLibrary.refresh();
+      await PS.localLibrary.refresh();
       return PS.state.userState;
     }
     if (STATIC_MODE || !caps.user_state) {
